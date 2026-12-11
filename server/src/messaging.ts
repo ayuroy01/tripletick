@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { adapterFor, getChannel, type Outbound } from './channels/index.ts';
 import { config } from './config.ts';
-import { audit, get, getSettings, insert, parse, run, all } from './db.ts';
+import { audit, get, getSettings, insert, parse, run, all, tx } from './db.ts';
 import { emitWebhook, publish } from './events.ts';
 import { detectMood } from './ai.ts';
 import { awardReply } from './gamification.ts';
@@ -18,7 +18,11 @@ export class SendBlocked extends Error {
   }
 }
 
+/** A contact whose number Meta hides is stored as '@<BSUID>' in the phone column. */
+export const hasPhone = (p: string) => p.startsWith('+');
+
 export const normalizePhone = (raw: string) => {
+  if (String(raw).trim().startsWith('@')) return ''; // a placeholder, never a number
   const digits = String(raw).replace(/\D/g, '');
   return digits ? `+${digits}` : '';
 };
@@ -56,6 +60,77 @@ export function upsertContact(phone: string, name = ''): number {
     return found.id;
   }
   return insert('INSERT INTO contacts(name, phone, created_at) VALUES(?, ?, ?)', name, p, Date.now());
+}
+
+interface Identity { phone?: string; bsuid?: string; username?: string; name?: string; previousBsuid?: string; moveNumber?: boolean }
+
+const contactByBsuid = (b?: string) => (b ? get<{ contact_id: number }>('SELECT contact_id FROM contact_identities WHERE bsuid = ?', b)?.contact_id : undefined);
+
+/**
+ * Finds or creates the person behind an inbound message or call. A customer may arrive with a
+ * number, a BSUID or both, and the same person may show up in all three ways over time.
+ */
+export function resolveContact(i: Identity): number {
+  const phone = i.phone ? normalizePhone(i.phone) : '';
+  const bsuid = i.bsuid || undefined;
+  if (!phone && !bsuid) throw new Error('A phone number or WhatsApp user id is required');
+  const byB = contactByBsuid(bsuid) ?? contactByBsuid(i.previousBsuid);
+  const byP = phone ? get<{ id: number }>('SELECT id FROM contacts WHERE phone = ?', phone)?.id : undefined;
+  let id: number;
+  if (byB && byP && byB !== byP) {
+    mergeContacts(byP, byB);
+    id = byP;
+  } else if (byP) {
+    id = byP;
+  } else if (byB) {
+    id = byB;
+    const cur = get<{ phone: string }>('SELECT phone FROM contacts WHERE id = ?', id)!;
+    if (phone && (!hasPhone(cur.phone) || i.moveNumber)) run('UPDATE contacts SET phone = ? WHERE id = ?', phone, id);
+  } else {
+    id = insert('INSERT INTO contacts(name, phone, username, created_at) VALUES(?, ?, ?, ?)', i.name ?? '', phone || `@${bsuid}`, i.username ?? '', Date.now());
+  }
+  if (bsuid) run('INSERT OR IGNORE INTO contact_identities(bsuid, contact_id) VALUES(?, ?)', bsuid, id);
+  if (i.name) run("UPDATE contacts SET name = ? WHERE id = ? AND name = ''", i.name, id);
+  if (i.username) run('UPDATE contacts SET username = ? WHERE id = ?', i.username, id);
+  return id;
+}
+
+/** Folds `drop` into `keep` without losing a message, a tag, or an opt-out. */
+export function mergeContacts(keep: number, drop: number) {
+  if (keep === drop) return;
+  tx(() => {
+    const k = get<any>('SELECT * FROM contacts WHERE id = ?', keep)!;
+    const d = get<any>('SELECT * FROM contacts WHERE id = ?', drop)!;
+    for (const dc of all<any>('SELECT * FROM conversations WHERE contact_id = ?', drop)) {
+      const kc = get<any>('SELECT * FROM conversations WHERE contact_id = ? AND channel_id = ?', keep, dc.channel_id);
+      if (!kc) { run('UPDATE conversations SET contact_id = ? WHERE id = ?', keep, dc.id); continue; }
+      for (const t of ['messages', 'reminders', 'bot_runs', 'calls', 'conversions']) run(`UPDATE ${t} SET conversation_id = ? WHERE conversation_id = ?`, kc.id, dc.id);
+      const later = (a: number | null, b: number | null) => (a == null ? b : b == null ? a : Math.max(a, b));
+      const newer = (dc.last_message_at ?? 0) > (kc.last_message_at ?? 0) ? dc : kc;
+      run(
+        `UPDATE conversations SET unread = ?, last_inbound_at = ?, last_outbound_at = ?, last_message_at = ?, last_preview = ?, assignee_id = ?,
+           first_inbound_at = ?, first_response_at = ? WHERE id = ?`,
+        kc.unread + dc.unread, later(kc.last_inbound_at, dc.last_inbound_at), later(kc.last_outbound_at, dc.last_outbound_at),
+        later(kc.last_message_at, dc.last_message_at), newer.last_preview, kc.assignee_id ?? dc.assignee_id,
+        kc.first_inbound_at ?? dc.first_inbound_at, kc.first_response_at ?? dc.first_response_at, kc.id,
+      );
+      run('DELETE FROM conversations WHERE id = ?', dc.id);
+    }
+    for (const t of ['conversions', 'broadcast_recipients', 'call_list_items', 'carts', 'contact_identities']) {
+      run(`UPDATE OR IGNORE ${t} SET contact_id = ? WHERE contact_id = ?`, keep, drop);
+    }
+    const tags = [...new Set([...parse<string[]>(k.tags, []), ...parse<string[]>(d.tags, [])])];
+    const fields = { ...parse(d.fields, {}), ...parse(k.fields, {}) };
+    // An opt-out on either side wins. Only the customer can undo it.
+    const outAt = k.opted_out_at || d.opted_out_at ? Math.max(k.opted_out_at ?? 0, d.opted_out_at ?? 0) : null;
+    run(
+      `UPDATE contacts SET tags = ?, fields = ?, name = ?, email = ?, username = ?, opted_out_at = ?, opted_in = ? WHERE id = ?`,
+      JSON.stringify(tags), JSON.stringify(fields), k.name || d.name, k.email || d.email, k.username || d.username,
+      outAt, outAt ? 0 : k.opted_in || d.opted_in ? 1 : 0, keep,
+    );
+    run('DELETE FROM contacts WHERE id = ?', drop);
+    audit(null, 'contacts.merge', `contact:${drop} -> contact:${keep}`);
+  });
 }
 
 export function ensureConversation(contactId: number, channelId: number): number {
@@ -129,7 +204,7 @@ const OPT_OUT = /^\s*(stop|unsubscribe|opt[ -]?out)\s*[.!]*\s*$/i;
 const OPT_IN = /^\s*(start|subscribe|opt[ -]?in)\s*[.!]*\s*$/i;
 
 export interface Inbound {
-  channelId: number; from: string; name?: string; body: string; kind?: 'text' | 'media';
+  channelId: number; from: string; bsuid?: string; username?: string; name?: string; body: string; kind?: 'text' | 'media';
   payload?: Record<string, unknown>; externalId?: string; referral?: { source: string; headline: string; clickId?: string };
   form?: Record<string, unknown>;
 }
@@ -151,7 +226,7 @@ export const setInboundHook = (fn: InboundHook) => { inboundHook = fn; };
 export async function receiveInbound(m: Inbound): Promise<{ conversationId: number; messageId: number } | null> {
   if (m.externalId && get('SELECT 1 FROM messages WHERE external_id = ?', m.externalId)) return null; // Meta retries webhooks
   const now = Date.now();
-  const contactId = upsertContact(m.from, m.name);
+  const contactId = resolveContact({ phone: m.from, bsuid: m.bsuid, username: m.username, name: m.name });
   const conversationId = ensureConversation(contactId, m.channelId);
   const before = get<any>('SELECT * FROM conversations WHERE id = ?', conversationId);
   const isNew = !before.last_inbound_at || before.status === 'resolved';
@@ -199,7 +274,7 @@ export async function receiveInbound(m: Inbound): Promise<{ conversationId: numb
 
   publish({ type: 'message', conversationId, id: messageId });
   publish({ type: 'conversation', id: conversationId });
-  emitWebhook('message.received', { conversationId, messageId, from: normalizePhone(m.from), body: m.body });
+  emitWebhook('message.received', { conversationId, messageId, from: normalizePhone(m.from) || (m.bsuid ? `@${m.bsuid}` : ''), body: m.body });
 
   if (OPT_OUT.test(m.body)) {
     run('UPDATE contacts SET opted_out_at = ?, opted_in = 0 WHERE id = ?', now, contactId);
@@ -235,7 +310,7 @@ export function renderTemplate(t: { body: string; variables: string }, contact: 
   const params = vars.map((v) => {
     if (v === 'name') return contact.name || 'there';
     if (v === 'first_name') return firstName;
-    if (v === 'phone') return contact.phone;
+    if (v === 'phone') return hasPhone(contact.phone) ? contact.phone : '';
     if (v === 'email') return contact.email;
     return fields[v] ?? '';
   });
@@ -274,6 +349,7 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
     const t = get<any>('SELECT * FROM templates WHERE id = ?', draft.templateId);
     if (!t) throw new SendBlocked('not_found', 'Template not found');
     if (t.status !== 'APPROVED') throw new SendBlocked('template_not_approved', 'Only approved templates can be sent');
+    if (!hasPhone(to) && String(t.category).toUpperCase() === 'AUTHENTICATION') throw new SendBlocked('phone_required', 'Login code templates need a phone number, and this customer has only a WhatsApp username.');
     const problem = templateConsentProblem(c, t.category);
     if (problem) throw new SendBlocked('consent_required', problem);
     const r = renderTemplate(t, c);

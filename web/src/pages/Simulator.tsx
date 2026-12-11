@@ -11,10 +11,13 @@ export function Simulator() {
   const [channelId, setChannelId] = useState<number>();
   const [from, setFrom] = useState('+15550199');
   const [name, setName] = useState('Casey Tester');
+  // "Hide my number": like a WhatsApp user with a username, the business only sees a user id and the username.
+  const [hide, setHide] = useState(false);
+  const who: { bsuid?: string; username?: string; from?: string } = hide ? { bsuid: `US.SIM${from.replace(/\D/g, '')}`, username: name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') } : { from };
   const [text, setText] = useState('');
   const channel = channelId ?? sims[0]?.id;
   const { data: thread, refresh } = useData<any[]>(
-    () => (channel ? api.get(`/simulator/thread?channelId=${channel}&from=${encodeURIComponent(from)}`) : Promise.resolve([])), [channel, from],
+    () => (channel ? api.get(`/simulator/thread?channelId=${channel}&${hide ? `bsuid=${encodeURIComponent(who.bsuid!)}` : `from=${encodeURIComponent(from)}`}`) : Promise.resolve([])), [channel, from, hide],
   );
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -93,7 +96,7 @@ export function Simulator() {
   const say = async (body: string) => {
     if (!body.trim()) return;
     try {
-      await api.post('/simulator/inbound', { channelId: channel, from, name, body });
+      await api.post('/simulator/inbound', { channelId: channel, ...who, name, body });
       setText('');
       refresh();
     } catch (e) {
@@ -103,7 +106,7 @@ export function Simulator() {
 
   const submitForm = async (form: Record<string, string>) => {
     try {
-      await api.post('/simulator/inbound', { channelId: channel, from, name, form });
+      await api.post('/simulator/inbound', { channelId: channel, ...who, name, form });
       refresh();
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -119,6 +122,7 @@ export function Simulator() {
           <label>Channel<select value={channel ?? ''} onChange={(e) => setChannelId(Number(e.target.value))}>{sims.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
           <label>Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
           <label>Phone<input value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label className="row"><input type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} /> Hide my number (username only)</label>
           <h3>Try saying</h3>
           <div className="chips">
             {['menu', 'How long does shipping take?', 'This is terrible, I want a refund', 'STOP', 'START'].map((s) => <button key={s} className="chip" onClick={() => say(s)}>{s}</button>)}

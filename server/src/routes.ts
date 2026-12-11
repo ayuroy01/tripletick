@@ -20,7 +20,7 @@ import { sealSecret } from './secrets.ts';
 import { MEDIA_TYPES, saveMedia } from './media.ts';
 import { recordConversion } from './connectors.ts';
 import { ACHIEVEMENTS, awardResolve } from './gamification.ts';
-import { addNote, addSystemNote, applyStatus, assign, ensureConversation, normalizePhone, receiveInbound, send, SendBlocked, upsertContact, windowOpen, type Draft } from './messaging.ts';
+import { addNote, addSystemNote, applyStatus, assign, ensureConversation, normalizePhone, receiveInbound, send, SendBlocked, upsertContact, windowOpen, hasPhone, type Draft } from './messaging.ts';
 
 
 // --- Masking: agents see just enough of a customer's details to do the job ---
@@ -43,6 +43,10 @@ export const maskCards = (text: string) =>
     return luhn(d) ? `•••• •••• •••• ${d.slice(-4)}` : m;
   });
 
+/** What the UI shows as a contact's number. A hidden number shows the username, never the BSUID stored in its place. */
+export const shownPhone = (u: User, c: { phone: string; username?: string }) =>
+  !hasPhone(c.phone) ? (c.username ? `@${c.username}` : 'WhatsApp user') : masks(u) ? maskPhone(c.phone) : c.phone;
+
 export const masks = (u: User) => u.role === 'agent' && getSettings().mask_for_agents;
 
 /** Field keys this user must not see. Agents never see sensitive fields, whatever the masking setting. */
@@ -57,7 +61,8 @@ function hideFields(u: User, fields: Record<string, unknown>) {
 
 function viewContact(u: User, c: any) {
   const out = { ...c, tags: parse(c.tags, []), fields: hideFields(u, parse(c.fields, {})) };
-  if (masks(u)) { out.phone = maskPhone(c.phone); out.email = maskEmail(c.email); }
+  out.phone = shownPhone(u, c);
+  if (masks(u)) out.email = maskEmail(c.email);
   return out;
 }
 
@@ -95,16 +100,16 @@ function canSeeContact(u: User, contactId: number) {
 }
 
 function conversationRow(u: User, c: any) {
-  const { k_name, k_phone, k_tags, assignee_name, channel_name, ...rest } = c;
+  const { k_name, k_phone, k_username, k_tags, assignee_name, channel_name, ...rest } = c;
   return {
     ...rest,
     last_preview: masks(u) ? maskCards(c.last_preview) : c.last_preview,
-    contact: { name: k_name, phone: masks(u) ? maskPhone(k_phone) : k_phone, tags: parse(k_tags, []) },
+    contact: { name: k_name, phone: shownPhone(u, { phone: k_phone, username: k_username }), tags: parse(k_tags, []) },
     assignee_name, channel_name, window_open: windowOpen(c), awaiting_reply: (c.last_inbound_at ?? 0) > (c.last_outbound_at ?? 0),
   };
 }
 
-const CONV_SELECT = `SELECT c.*, k.name k_name, k.phone k_phone, k.tags k_tags, u.name assignee_name, ch.name channel_name
+const CONV_SELECT = `SELECT c.*, k.name k_name, k.phone k_phone, k.username k_username, k.tags k_tags, u.name assignee_name, ch.name channel_name
   FROM conversations c JOIN contacts k ON k.id = c.contact_id LEFT JOIN users u ON u.id = c.assignee_id JOIN channels ch ON ch.id = c.channel_id`;
 
 export function seeConversation(req: FastifyRequest) {
@@ -423,7 +428,7 @@ export function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/contacts/export', { preHandler: leads }, (req, reply) => {
     audit(req.user, 'contacts.export');
-    const rows = all<any>('SELECT name, phone, email, tags, opted_in, opted_out_at FROM contacts').map((c) => ({ ...c, tags: parse<string[]>(c.tags, []).join(';') }));
+    const rows = all<any>('SELECT name, phone, email, tags, opted_in, opted_out_at FROM contacts').map((c) => ({ ...c, phone: hasPhone(c.phone) ? c.phone : '', tags: parse<string[]>(c.tags, []).join(';') }));
     return reply.header('content-type', 'text/csv').header('content-disposition', 'attachment; filename="contacts.csv"').send(toCsv(rows));
   });
 
@@ -698,17 +703,26 @@ export function registerRoutes(app: FastifyInstance) {
 
   // --- Simulator: play the customer ---
   app.post('/api/simulator/inbound', { preHandler: anyone }, async (req) => {
-    const { channelId, from, name, body, form } = req.body as any;
+    const { channelId, from, name, body, form, bsuid, username } = req.body as any;
     const channel = getChannel(Number(channelId));
     if (channel?.type !== 'simulator') fail(400, 'Pick a simulator channel');
-    if (!normalizePhone(String(from ?? '')) || !(String(body ?? '').trim() || form)) fail(400, 'A phone number and a message are required');
-    return receiveInbound({ channelId: channel!.id, from: String(from), name: String(name ?? ''), body: String(body ?? ''), form });
+    // "Hide my number": the customer is known by a username and BSUID only, as on real WhatsApp.
+    const hidden = !!bsuid;
+    if ((!hidden && !normalizePhone(String(from ?? ''))) || !(String(body ?? '').trim() || form)) fail(400, 'A phone number and a message are required');
+    return receiveInbound({ channelId: channel!.id, from: hidden ? '' : String(from), bsuid: hidden ? String(bsuid) : undefined, username: hidden ? String(username ?? '') : undefined, name: String(name ?? ''), body: String(body ?? ''), form });
   });
 
   app.get('/api/simulator/thread', { preHandler: anyone }, (req) => {
-    const { channelId, from } = req.query as any;
+    const { channelId, from, bsuid } = req.query as any;
     // Simulator only: this bypasses inbox permissions, so it must never read a real channel.
     if (getChannel(Number(channelId))?.type !== 'simulator') fail(400, 'Pick a simulator channel');
+    if (bsuid) {
+      return all(
+        `SELECT m.id, m.direction, m.kind, m.body, m.payload, m.status, m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.channel_id = ? AND c.contact_id IN (SELECT contact_id FROM contact_identities WHERE bsuid = ?) AND m.direction != 'internal' ORDER BY m.id DESC LIMIT 100`,
+        Number(channelId), String(bsuid),
+      ).reverse().map((m: any) => ({ ...m, payload: parse(m.payload, {}) }));
+    }
     return all(
       `SELECT m.id, m.direction, m.kind, m.body, m.payload, m.status, m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN contacts k ON k.id = c.contact_id
        WHERE c.channel_id = ? AND k.phone = ? AND m.direction != 'internal' ORDER BY m.id DESC LIMIT 100`,

@@ -30,7 +30,8 @@ async function uploadMedia(cfg: WhatsAppConfig, m: Extract<Outbound, { kind: 'me
 
 /** Builds the Cloud API message body. WhatsApp allows at most 3 reply buttons of 20 characters. */
 export async function toCloudPayload(cfg: WhatsAppConfig, m: Outbound) {
-  const base = { messaging_product: 'whatsapp', recipient_type: 'individual', to: m.to.replace(/\D/g, '') };
+  // Customers whose number is hidden are stored as '@<BSUID>' and are addressed with `recipient`.
+  const base = { messaging_product: 'whatsapp', recipient_type: 'individual', ...(m.to.startsWith('@') ? { recipient: m.to.slice(1) } : { to: m.to.replace(/\D/g, '') }) };
   switch (m.kind) {
     case 'text':
       return { ...base, type: 'text', text: { body: m.body, preview_url: true } };
@@ -98,12 +99,14 @@ export function verifySignature(raw: Buffer, header: unknown, appSecret: string)
 }
 
 export interface ParsedInbound {
-  phoneNumberId: string; from: string; name: string; externalId: string;
+  phoneNumberId: string; from: string; bsuid?: string; username?: string; name: string; externalId: string;
+  /** A notice that the customer's number or user id changed. It carries no message of its own. */
+  system?: { type: string; bsuid?: string; previousBsuid?: string; phone?: string };
   kind: 'text' | 'media'; body: string; mediaId?: string; mime?: string; fileName?: string;
   referral?: { source: string; headline: string; clickId?: string };
   form?: Record<string, unknown>;
 }
-export interface ParsedCall { phoneNumberId: string; externalId: string; event: string; direction: string; from: string; to: string; name: string; sdp?: string; status?: string }
+export interface ParsedCall { phoneNumberId: string; externalId: string; event: string; direction: string; from: string; bsuid?: string; username?: string; to: string; name: string; sdp?: string; status?: string }
 export interface ParsedCallStatus { externalId: string; status: string }
 export interface ParsedTemplate { externalId: string; status: string }
 export interface ParsedStatus { externalId: string; status: string; error?: string }
@@ -123,13 +126,31 @@ export function parseWebhook(payload: any) {
         continue;
       }
       const phoneNumberId = String(v?.metadata?.phone_number_id ?? '');
-      const names = new Map<string, string>((v?.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name ?? '']));
+      // Contacts are matched by number or by BSUID, since either may be missing.
+      const profiles = new Map<string, { name: string; username: string }>();
+      for (const c of v?.contacts ?? []) {
+        const p = { name: c.profile?.name ?? '', username: c.profile?.username ?? '' };
+        if (c.wa_id) profiles.set(String(c.wa_id), p);
+        if (c.user_id) profiles.set(String(c.user_id), p);
+      }
+      const profile = (phone?: string, bsuid?: string) => profiles.get(String(phone ?? '')) ?? profiles.get(String(bsuid ?? '')) ?? { name: '', username: '' };
       for (const m of v?.messages ?? []) {
+        const bsuid: string | undefined = m.from_user_id ?? m.system?.user_id ?? undefined;
+        const sys = m.type === 'system' || m.system ? m.system : undefined;
+        if (!m.from && !bsuid) continue; // nobody to attribute it to
+        if (sys) {
+          const known = profile(sys.wa_id, bsuid);
+          messages.push({
+            phoneNumberId, from: sys.wa_id ? `+${sys.wa_id}` : '', bsuid, username: known.username, name: known.name, externalId: m.id ?? '',
+            kind: 'text', body: '', system: { type: String(sys.type ?? ''), bsuid, previousBsuid: sys.previous_user_id, phone: sys.wa_id ? `+${sys.wa_id}` : undefined },
+          });
+          continue;
+        }
         const media = m[m.type]?.id ? m[m.type] : undefined;
         const flow = m.interactive?.nfm_reply;
         const body = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? media?.caption ?? '';
         messages.push({
-          phoneNumberId, from: `+${m.from}`, name: names.get(m.from) ?? '', externalId: m.id,
+          phoneNumberId, from: m.from ? `+${m.from}` : '', bsuid, username: profile(m.from, bsuid).username || undefined, name: profile(m.from, bsuid).name, externalId: m.id,
           form: flow ? parseFormReply(flow.response_json) : undefined,
           kind: media ? 'media' : 'text', body: body || (media || flow ? '' : `[unsupported ${m.type} message]`),
           mediaId: media?.id, mime: media?.mime_type, fileName: media?.filename,
@@ -141,9 +162,12 @@ export function parseWebhook(payload: any) {
         else statuses.push({ externalId: s.id, status: s.status, error: s.errors?.[0]?.title });
       }
       for (const c of v?.calls ?? []) {
+        const bsuid: string | undefined = c.direction === 'BUSINESS_INITIATED' ? c.to_user_id : c.from_user_id;
+        const who = c.direction === 'BUSINESS_INITIATED' ? c.to : c.from;
+        const p = profile(who, bsuid);
         calls.push({
-          phoneNumberId, externalId: c.id, event: c.event, direction: c.direction, from: `+${c.from}`, to: `+${c.to}`,
-          name: names.get(c.from) ?? '', sdp: c.session?.sdp, status: c.status,
+          phoneNumberId, externalId: c.id, event: c.event, direction: c.direction, from: c.from ? `+${c.from}` : '', bsuid, username: p.username || undefined, to: c.to ? `+${c.to}` : '',
+          name: p.name, sdp: c.session?.sdp, status: c.status,
         });
       }
     }

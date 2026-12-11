@@ -4,7 +4,7 @@ import { downloadMedia, parseWebhook, verifySignature, type ParsedInbound, type 
 import { onCallEvent, onCallStatus } from './calls.ts';
 import { all, get, insert, run, tx } from './db.ts';
 import { MEDIA_TYPES, saveMedia } from './media.ts';
-import { applyStatus, receiveInbound } from './messaging.ts';
+import { applyStatus, receiveInbound, resolveContact } from './messaging.ts';
 
 const MAX_ATTEMPTS = 5;
 const MAX_SENDERS = 8;
@@ -78,6 +78,13 @@ async function processRow(r: Row) {
   const channel = get<Channel>('SELECT * FROM channels WHERE id = ?', r.channel_id);
   if (!channel?.enabled) return; // switched off since it arrived
   if (m.externalId && get('SELECT 1 FROM messages WHERE external_id = ?', m.externalId)) return; // a retry: skip the download too
+  if (m.system) {
+    // The customer's number or user id changed: point the new one at the same contact. There is no message to store.
+    if (m.system.bsuid || m.system.phone) {
+      resolveContact({ phone: m.system.phone, bsuid: m.system.bsuid, previousBsuid: m.system.previousBsuid, username: m.username, name: m.name, moveNumber: m.system.type === 'user_changed_number' });
+    }
+    return;
+  }
   const payload: Record<string, unknown> = {};
   if (m.mediaId) {
     const ext = MEDIA_TYPES[(m.mime ?? '').split(';')[0]];
@@ -86,7 +93,7 @@ async function processRow(r: Row) {
       if (buf) Object.assign(payload, { mediaFile: saveMedia(buf, ext), mime: m.mime, fileName: m.fileName ?? 'attachment' });
     }
   }
-  await receiveInbound({ channelId: channel.id, from: m.from, name: m.name, body: m.body, kind: m.kind, payload, externalId: m.externalId, referral: m.referral, form: m.form });
+  await receiveInbound({ channelId: channel.id, from: m.from, bsuid: m.bsuid, username: m.username, name: m.name, body: m.body, kind: m.kind, payload, externalId: m.externalId, referral: m.referral, form: m.form });
 }
 
 async function runRow(r: Row) {
