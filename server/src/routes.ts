@@ -17,47 +17,14 @@ import { all, audit, DEFAULT_SETTINGS, get, getSettings, insert, parse, run, set
 import { publish, subscribe, type LiveEvent } from './events.ts';
 import { checkOutboundUrl } from './netguard.ts';
 import { sealSecret } from './secrets.ts';
+import { hiddenFields, hideFields, maskCards, maskEmail, maskPhone, masks, redactFor, shownPhone } from './privacy.ts';
 import { canonicalMime, detectMedia, isInline, MAX_UPLOAD, mimeOfExt, parseRange, saveMedia, sameKind, uploadExt } from './media.ts';
 import { recordConversion } from './connectors.ts';
 import { ACHIEVEMENTS, awardResolve } from './gamification.ts';
 import { addNote, addSystemNote, applyStatus, assign, ensureConversation, normalizePhone, receiveInbound, send, SendBlocked, upsertContact, windowOpen, hasPhone, markInboundRead, receiveReaction, sendReaction, type Draft } from './messaging.ts';
 
 
-// --- Masking: agents see just enough of a customer's details to do the job ---
-export const maskPhone = (p: string) => (p.length > 6 ? `${p.slice(0, 3)}${'•'.repeat(p.length - 6)}${p.slice(-3)}` : '•••');
-export const maskEmail = (e: string) => (e ? `${e[0]}•••@${e.split('@')[1] ?? '•••'}` : '');
-
-function luhn(digits: string) {
-  let sum = 0;
-  [...digits].reverse().forEach((d, i) => {
-    let n = Number(d);
-    if (i % 2) { n *= 2; if (n > 9) n -= 9; }
-    sum += n;
-  });
-  return sum % 10 === 0;
-}
-
-export const maskCards = (text: string) =>
-  text.replace(/\b\d(?:[ -]?\d){12,18}\b/g, (m) => {
-    const d = m.replace(/\D/g, '');
-    return luhn(d) ? `•••• •••• •••• ${d.slice(-4)}` : m;
-  });
-
-/** What the UI shows as a contact's number. A hidden number shows the username, never the BSUID stored in its place. */
-export const shownPhone = (u: User, c: { phone: string; username?: string }) =>
-  !hasPhone(c.phone) ? (c.username ? `@${c.username}` : 'WhatsApp user') : masks(u) ? maskPhone(c.phone) : c.phone;
-
-export const masks = (u: User) => u.role === 'agent' && getSettings().mask_for_agents;
-
-/** Field keys this user must not see. Agents never see sensitive fields, whatever the masking setting. */
-export const hiddenFields = (u: User) => new Set(u.role === 'agent' ? getSettings().sensitive_fields.map((k) => String(k).toLowerCase()) : []);
-const HIDDEN = '•••';
-
-function hideFields(u: User, fields: Record<string, unknown>) {
-  const hidden = hiddenFields(u);
-  if (!hidden.size) return fields;
-  return Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, hidden.has(k.toLowerCase()) ? HIDDEN : v]));
-}
+export { maskCards, maskEmail, maskPhone, masks, hiddenFields, shownPhone };
 
 function viewContact(u: User, c: any) {
   const out = { ...c, tags: parse(c.tags, []), fields: hideFields(u, parse(c.fields, {})) };
@@ -74,23 +41,7 @@ function canFetchFile(u: User, file: string) {
     .some((m) => canSeeConversation(u, m.conversation_id));
 }
 
-function viewMessage(u: User, m: any) {
-  const payload = parse<any>(m.payload, {});
-  if (m.kind === 'contacts' && masks(u) && Array.isArray(payload)) {
-    for (const c of payload) c.phones = (c.phones ?? []).map((p: string) => maskPhone(p));
-  }
-  let body = masks(u) ? maskCards(m.body) : m.body;
-  const hidden = hiddenFields(u);
-  if (payload.answers && hidden.size) {
-    // Form answers are copied into the bubble text too, so hide them in both places.
-    payload.answers = hideFields(u, payload.answers);
-    body = String(body).split('\n').map((line: string) => {
-      const key = line.split(': ')[0].toLowerCase().replaceAll(' ', '_');
-      return line.includes(': ') && hidden.has(key) ? `${line.split(': ')[0]}: ${HIDDEN}` : line;
-    }).join('\n');
-  }
-  return { ...m, payload, body };
-}
+const viewMessage = redactFor;
 
 /**
  * Who may see a contact: anyone who can see one of their chats. A contact with no chats yet
@@ -129,8 +80,10 @@ export function seeConversation(req: FastifyRequest) {
   return id;
 }
 
-const lines = (id: number) =>
-  all('SELECT direction, kind, body FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 60', id).reverse();
+/** The chat as the model gets it: exactly what this person could see themselves, and nothing more. */
+const lines = (u: User, id: number) =>
+  all('SELECT direction, kind, body, payload FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 60', id).reverse()
+    .map((m) => { const v = redactFor(u, m); return { direction: v.direction, kind: v.kind, body: v.body }; });
 
 export function crud(app: FastifyInstance, path: string, table: string, cols: string[], guard = leads, map: (r: any) => any = (r) => r) {
   app.get(`/api/${path}`, { preHandler: anyone }, () => all(`SELECT * FROM ${table} ORDER BY id DESC`).map(map));
@@ -262,9 +215,18 @@ export function registerRoutes(app: FastifyInstance) {
     if (q.breached === '1') where.push('c.sla_breached = 1');
     if (q.tag) { where.push('EXISTS (SELECT 1 FROM json_each(k.tags) j WHERE j.value = ?)'); params.push(q.tag); }
     if (q.q) {
-      where.push(`(k.name LIKE ? OR ${masks(req.user) ? '0' : 'k.phone LIKE ?'} OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.body LIKE ?))`);
       const like = `%${q.q}%`;
-      params.push(...(masks(req.user) ? [like, like] : [like, like, like]));
+      const agent = req.user.role === 'agent';
+      // A masked agent could use message search to read a card number digit by digit, so digit searches find no messages.
+      const messageSearch = !(masks(req.user) && q.q.replace(/\D/g, '').length >= 4);
+      // Form answers hold what the sensitive-field setting hides, so an agent's search skips them.
+      const formClause = agent ? " AND json_extract(m.payload, '$.answers') IS NULL" : '';
+      const parts = ['k.name LIKE ?'];
+      const p: string[] = [like];
+      if (!masks(req.user)) { parts.push('k.phone LIKE ?'); p.push(like); }
+      if (messageSearch) { parts.push(`EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.body LIKE ?${formClause})`); p.push(like); }
+      where.push(`(${parts.join(' OR ')})`);
+      params.push(...p);
     }
     return all(`${CONV_SELECT} WHERE ${where.join(' AND ')} ORDER BY c.last_message_at DESC LIMIT 200`, ...params).map((c) => conversationRow(req.user, c));
   });
@@ -373,12 +335,11 @@ export function registerRoutes(app: FastifyInstance) {
 
   app.post('/api/conversations/:id/summary', { preHandler: anyone }, async (req) => {
     const id = seeConversation(req);
-    const summary = await summarize(lines(id));
-    run('UPDATE conversations SET summary = ? WHERE id = ?', summary, id);
-    return { summary };
+    // Not stored: whoever asks gets a summary of only what they may see, and a saved one could hold more.
+    return { summary: await summarize(lines(req.user, id)) };
   });
 
-  app.post('/api/conversations/:id/magic-replies', { preHandler: anyone }, async (req) => ({ replies: await magicReplies(lines(seeConversation(req))) }));
+  app.post('/api/conversations/:id/magic-replies', { preHandler: anyone }, async (req) => ({ replies: await magicReplies(lines(req.user, seeConversation(req))) }));
 
   app.post('/api/ai/rewrite', { preHandler: anyone }, async (req) => {
     const { mode, text, language } = req.body as any;
@@ -631,7 +592,12 @@ export function registerRoutes(app: FastifyInstance) {
   }));
 
   // --- Admin ---
-  app.get('/api/settings', { preHandler: anyone }, () => getSettings());
+  app.get('/api/settings', { preHandler: anyone }, (req) => {
+    const s = getSettings();
+    // Agents need only what the inbox itself uses. Managers see the Settings and Knowledge pages, which read everything.
+    if (req.user.role !== 'agent') return s;
+    return { workspace_name: s.workspace_name, fun_mode: s.fun_mode, sla_minutes: s.sla_minutes, working_hours: s.working_hours };
+  });
   app.patch('/api/settings', { preHandler: admins }, (req) => {
     const defaults = DEFAULT_SETTINGS as Record<string, unknown>;
     const changes = Object.entries(req.body as object).filter(([k]) => k in defaults);

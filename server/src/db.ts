@@ -125,6 +125,9 @@ export const MIGRATIONS: string[] = [
    ALTER TABLE messages ADD COLUMN error_code TEXT;`,
   // While this is in the future, a person is handling the chat and bots and the AI stay out of it.
   `ALTER TABLE conversations ADD COLUMN human_until INTEGER;`,
+  // The chat list no longer shows form answers, and summaries are no longer stored because they may have been written for someone with more access.
+  `UPDATE conversations SET last_preview = '📋 Form submitted' WHERE last_preview LIKE '📋 Form submitted%';
+   UPDATE conversations SET summary = NULL;`,
 ];
 
 let db: DatabaseSync | undefined;

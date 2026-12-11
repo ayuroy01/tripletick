@@ -142,6 +142,8 @@ export function ensureConversation(contactId: number, channelId: number): number
 
 /** The one-line summary shown in the chat list. Files without a caption get a label for what they are. */
 export function preview(kind: string, body: string, payload: any = {}) {
+  // A form's answers can hold fields that are hidden from agents, so the list only says one arrived.
+  if (payload?.answers) return '📋 Form submitted';
   if (body) return body.slice(0, 120);
   if (kind !== 'media') return '';
   const mime = String(payload?.mime ?? '');

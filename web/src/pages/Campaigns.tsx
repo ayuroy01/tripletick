@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../lib/api';
 import { dial } from '../lib/call';
-import { Empty, Modal, PageHead, useApp, useData } from '../lib/ui';
+import { Empty, Modal, PageHead, SensitiveWarning, useApp, useData } from '../lib/ui';
 
 export function Campaigns() {
   const [tab, setTab] = useState('broadcasts');
@@ -135,6 +135,7 @@ function Skipped({ id, count }: { id: number; count: number }) {
 }
 
 function Templates() {
+  const [draft, setDraft] = useState({ body: '', variables: '' });
   const { toast } = useApp();
   const { data, refresh } = useData<any[]>(() => api.get('/templates'));
   const { data: channels } = useData<any[]>(() => api.get('/channels'));
@@ -180,8 +181,9 @@ function Templates() {
             <label>Name<input name="name" required placeholder="spring_sale" /></label>
             <label>Category<select name="category"><option>MARKETING</option><option>UTILITY</option><option>AUTHENTICATION</option></select></label>
             <label>Channel<select name="channel_id"><option value="">Simulator (instant approval)</option>{channels?.filter((c) => c.type === 'whatsapp_cloud').map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-            <label>Body, with {'{{1}}'} style placeholders<textarea name="body" required rows={3} /></label>
-            <label>Placeholder values, in order<input name="variables" placeholder="first_name, city" /></label>
+            <label>Body, with {'{{1}}'} style placeholders<textarea name="body" required rows={3} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} /></label>
+            <label>Placeholder values, in order<input name="variables" placeholder="first_name, city" onChange={(e) => setDraft((d) => ({ ...d, variables: e.target.value }))} /></label>
+            <SensitiveWarning texts={[draft.body]} variables={draft.variables} />
             <label>Footer<input name="footer" defaultValue="Reply STOP to unsubscribe" /></label>
             <label>Quick reply buttons, comma separated<input name="buttons" /></label>
             <button className="btn primary">Save draft</button>
