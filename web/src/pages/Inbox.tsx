@@ -93,6 +93,7 @@ function Thread({ id }: { id: number }) {
   const { data: users } = useData<any[]>(() => api.get('/users'));
   const scroller = useRef<HTMLDivElement>(null);
   const [details, setDetails] = useState(false);
+  const [replyTo, setReplyTo] = useState<any>(null); // Thread is keyed by chat, so this resets when you switch
 
   useEffect(() => onLive((e) => {
     if ((e.type === 'message' && e.conversationId === id) || (e.type === 'conversation' && e.id === id)) refresh();
@@ -109,6 +110,14 @@ function Thread({ id }: { id: number }) {
     await patch({ status: 'resolved' });
     if (me.funMode) { confetti(); playSound(prefs.sound, 'win'); }
     toast('Resolved. Nice one! 🎉');
+  };
+  const react = async (m: any, emoji: string) => {
+    try {
+      await api.post(`/messages/${m.id}/reaction`, { emoji: m.payload?.reactions?.agent === emoji ? '' : emoji });
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
   };
   const snooze = (hours: number) => patch({ status: 'snoozed', snoozeUntil: Date.now() + hours * 3600e3 });
 
@@ -137,31 +146,52 @@ function Thread({ id }: { id: number }) {
           </div>
         </header>
         <div className="messages" ref={scroller} role="log" aria-live="polite">
-          {messages.map((m: any) => <Bubble key={m.id} m={m} />)}
+          {messages.map((m: any) => <Bubble key={m.id} m={m} canReact={c.window_open} onReply={setReplyTo} onReact={react} />)}
         </div>
-        <Composer conversation={c} onSent={refresh} />
+        <Composer conversation={c} onSent={refresh} replyTo={replyTo} clearReply={() => setReplyTo(null)} />
       </section>
       <Details open={details} id={id} contact={contact} conversation={c} reminders={reminders} refresh={refresh} />
     </>
   );
 }
 
-function Bubble({ m }: { m: any }) {
+const REACTIONS = ['👍', '❤️', '😂', '😮', '🙏'];
+
+function Attachment({ m }: { m: any }) {
+  const file = m.payload?.mediaFile;
+  if (!file) return null;
+  const url = `/api/media/${file}`;
+  const mime = String(m.payload.mime ?? '');
+  if (mime.startsWith('image/') && mime !== 'image/gif') return <img src={url} alt={m.payload.fileName ?? 'Attachment'} loading="lazy" />;
+  if (mime.startsWith('audio/')) return <audio controls preload="none" src={url} aria-label={m.payload.voice ? 'Voice message' : 'Audio'} />;
+  if (mime.startsWith('video/')) return <video controls preload="metadata" src={url} style={{ maxWidth: '100%' }} />;
+  return <a href={url} download>📎 {m.payload.fileName ?? 'Download'}</a>;
+}
+
+function Bubble({ m, canReact, onReply, onReact }: { m: any; canReact: boolean; onReply: (m: any) => void; onReact: (m: any, emoji: string) => void }) {
+  const [picker, setPicker] = useState(false);
   if (m.kind === 'system') return <div className="sys">{m.body}</div>;
   if (m.kind === 'note') return <div className="note"><b>📝 {m.user_name}</b><Rich text={m.body} /></div>;
   const out = m.direction === 'out';
-  const media = m.payload?.mediaFile;
+  const p = m.payload ?? {};
+  const reactions = Object.values(p.reactions ?? {}) as string[];
   return (
     <div className={`bubble ${out ? 'out' : 'in'}`}>
-      {m.payload?.header && <b>{m.payload.header}</b>}
-      {media && (m.payload.mime?.startsWith('image/')
-        ? <img src={`/api/media/${media}`} alt={m.payload.fileName ?? 'Attachment'} loading="lazy" />
-        : <a href={`/api/media/${media}`}>📎 {m.payload.fileName}</a>)}
-      {m.payload?.form && <b>📋 {m.payload.form.name}</b>}
-      {m.body && <div className="body"><Rich text={m.body} /></div>}
-      {m.payload?.footer && <small className="foot">{m.payload.footer}</small>}
-      {[...(m.payload?.options ?? []), ...(m.payload?.buttons ?? [])].length > 0 && (
-        <div className="opts">{[...(m.payload?.options ?? []), ...(m.payload?.buttons ?? [])].map((o: string) => <span key={o}>{o}</span>)}</div>
+      <span className="bubble-actions">
+        <button className="btn ghost small" onClick={() => onReply(m)} aria-label="Reply to this message">↩</button>
+        {canReact && <button className="btn ghost small" onClick={() => setPicker((v) => !v)} aria-label="React to this message" aria-expanded={picker}>😊</button>}
+        {picker && <span className="react-pick" role="menu">{REACTIONS.map((e) => <button key={e} role="menuitem" onClick={() => { setPicker(false); onReact(m, e); }}>{e}</button>)}</span>}
+      </span>
+      {p.replyTo && <div className="quote"><small>{p.replyTo.preview}</small></div>}
+      {p.header && <b>{p.header}</b>}
+      <Attachment m={m} />
+      {m.kind === 'location' && <a href={`https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lng}#map=16/${p.lat}/${p.lng}`} target="_blank" rel="noreferrer noopener">🗺 Open map</a>}
+      {m.kind === 'contacts' && Array.isArray(p) && p.map((c: any, i: number) => <div key={i} className="contact-card"><b>👤 {c.name}</b>{c.phones?.map((ph: string) => <small key={ph}>{ph}</small>)}</div>)}
+      {p.form && <b>📋 {p.form.name}</b>}
+      {m.body && m.kind !== 'contacts' && <div className="body"><Rich text={m.body} /></div>}
+      {p.footer && <small className="foot">{p.footer}</small>}
+      {[...(p.options ?? []), ...(p.buttons ?? [])].length > 0 && (
+        <div className="opts">{[...(p.options ?? []), ...(p.buttons ?? [])].map((o: string) => <span key={o}>{o}</span>)}</div>
       )}
       <div className="stamp">
         {m.via !== 'agent' && m.via !== 'customer' && <span className="via">{m.via}</span>}
@@ -169,12 +199,13 @@ function Bubble({ m }: { m: any }) {
         <time>{clock(m.created_at)}</time>
         {out && <Ticks status={m.status} />}
       </div>
+      {reactions.length > 0 && <span className="reactions" aria-label="Reactions">{reactions.join(' ')}</span>}
       {m.status === 'failed' && <small className="err">{m.error}</small>}
     </div>
   );
 }
 
-function Composer({ conversation: c, onSent }: { conversation: any; onSent: () => void }) {
+function Composer({ conversation: c, onSent, replyTo, clearReply }: { conversation: any; onSent: () => void; replyTo: any; clearReply: () => void }) {
   const { toast, prefs, me } = useApp();
   const id = c.id;
   const [text, setText] = useState('');
@@ -195,7 +226,8 @@ function Composer({ conversation: c, onSent }: { conversation: any; onSent: () =
     if (!body || busy) return;
     setBusy(true);
     try {
-      await api.post(`/conversations/${id}/${mode === 'note' ? 'notes' : 'messages'}`, { body });
+      await api.post(`/conversations/${id}/${mode === 'note' ? 'notes' : 'messages'}`, mode === 'note' ? { body } : { body, replyTo: replyTo?.id });
+      clearReply();
       setText('');
       setReplies([]);
       if (mode === 'reply') playSound(prefs.sound, 'send');
@@ -248,10 +280,13 @@ function Composer({ conversation: c, onSent }: { conversation: any; onSent: () =
     }
   };
 
-  const attach = async (e: ChangeEvent<HTMLInputElement>) => {
+  const attach = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (file) void sendFile(file);
+  };
+
+  const sendFile = async (file: File) => {
     try {
       const data = await new Promise<string>((ok, no) => {
         const r = new FileReader();
@@ -260,7 +295,8 @@ function Composer({ conversation: c, onSent }: { conversation: any; onSent: () =
         r.readAsDataURL(file);
       });
       const up = await api.post('/media', { name: file.name, mime: file.type, data });
-      await api.post(`/conversations/${id}/messages`, { ...up, body: text });
+      await api.post(`/conversations/${id}/messages`, { ...up, body: text, replyTo: replyTo?.id });
+      clearReply();
       setText('');
       onSent();
     } catch (err) {
@@ -273,6 +309,9 @@ function Composer({ conversation: c, onSent }: { conversation: any; onSent: () =
     <footer className={`composer ${mode}`}>
       {replies.length > 0 && (
         <div className="magic">{replies.map((r) => <button key={r} className="chip" onClick={() => { setText(r); setReplies([]); box.current?.focus(); }}>{r}</button>)}</div>
+      )}
+      {replyTo && mode === 'reply' && (
+        <div className="replying"><small>Replying to: {replyTo.body || replyTo.payload?.fileName || 'attachment'}</small><button className="btn ghost small" onClick={clearReply} aria-label="Cancel reply">✕</button></div>
       )}
       {matches.length > 0 && (
         <ul className="popover slash">{matches.map((q) => <li key={q.id}><button onClick={() => setText(q.body)}><b>/{q.shortcut}</b> {q.body}</button></li>)}</ul>
@@ -316,7 +355,8 @@ function Composer({ conversation: c, onSent }: { conversation: any; onSent: () =
               <button className="btn ghost" onClick={magic} disabled={busy}>🪄 Magic reply</button>
               <button className="btn ghost" onClick={() => setTemplates(true)}>📄 Template</button>
               <button className="btn ghost" onClick={() => setForms(true)}>📋 Form</button>
-              <label className="btn ghost">📎<span className="sr">Attach a file</span><input type="file" hidden accept="image/png,image/jpeg,image/webp,application/pdf" onChange={attach} /></label>
+              <label className="btn ghost">📎<span className="sr">Attach a file</span><input type="file" hidden accept="image/png,image/jpeg,image/webp,application/pdf,audio/ogg,audio/mpeg,audio/mp4,video/mp4,.ogg,.mp3,.m4a,.mp4" onChange={attach} /></label>
+              <Recorder onFile={sendFile} />
               <button className="btn primary send" onClick={sendNow} disabled={busy || !text.trim()}>{mode === 'note' ? 'Add note' : 'Send'}</button>
             </div>
           </>
@@ -325,6 +365,35 @@ function Composer({ conversation: c, onSent }: { conversation: any; onSent: () =
       {forms && <FormPicker id={id} close={() => setForms(false)} onSent={onSent} />}
     </footer>
   );
+}
+
+/** Records a voice note. Chrome and Firefox make Ogg Opus, Safari makes MP4. It hides itself where neither works. */
+function Recorder({ onFile }: { onFile: (f: File) => void }) {
+  const [rec, setRec] = useState<MediaRecorder | null>(null);
+  const { toast } = useApp();
+  const type = typeof MediaRecorder === 'undefined' ? '' : ['audio/ogg;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+  if (!type) return null;
+  const start = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const r = new MediaRecorder(stream, { mimeType: type });
+      const chunks: Blob[] = [];
+      r.ondataavailable = (e) => chunks.push(e.data);
+      r.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const ogg = type.startsWith('audio/ogg');
+        onFile(new File(chunks, ogg ? 'voice.ogg' : 'voice.m4a', { type: ogg ? 'audio/ogg' : 'audio/mp4' }));
+        setRec(null);
+      };
+      r.start();
+      setRec(r);
+    } catch {
+      toast('Allow microphone access to record', 'error');
+    }
+  };
+  return rec
+    ? <button className="btn danger" onClick={() => rec.stop()} aria-label="Stop and send voice note">⏹ Stop and send</button>
+    : <button className="btn ghost" onClick={start} aria-label="Record a voice note" title="Record a voice note">🎤</button>;
 }
 
 function TemplatePicker({ id, close, onSent }: { id: number; close: () => void; onSent: () => void }) {

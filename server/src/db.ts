@@ -115,6 +115,9 @@ export const MIGRATIONS: string[] = [
   // Customers whose number Meta hides. One person has a different BSUID per Meta business, so ids live apart from the contact.
   `CREATE TABLE contact_identities (bsuid TEXT PRIMARY KEY, contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE);
    ALTER TABLE contacts ADD COLUMN username TEXT NOT NULL DEFAULT '';`,
+  // Who may fetch a file: its uploader, or anyone who can see a chat it appears in.
+  `CREATE TABLE media (file TEXT PRIMARY KEY, mime TEXT, name TEXT, size INTEGER, user_id INTEGER, created_at INTEGER NOT NULL);
+   CREATE INDEX idx_msg_media ON messages(json_extract(payload, '$.mediaFile'));`,
 ];
 
 let db: DatabaseSync | undefined;

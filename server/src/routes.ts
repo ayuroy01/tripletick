@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { admins, anyone, cookieToken, fail, HttpError, leads, setCookie } from './http.ts';
@@ -17,10 +17,10 @@ import { all, audit, DEFAULT_SETTINGS, get, getSettings, insert, parse, run, set
 import { publish, subscribe, type LiveEvent } from './events.ts';
 import { checkOutboundUrl } from './netguard.ts';
 import { sealSecret } from './secrets.ts';
-import { MEDIA_TYPES, saveMedia } from './media.ts';
+import { canonicalMime, detectMedia, isInline, MAX_UPLOAD, mimeOfExt, parseRange, saveMedia, sameKind, uploadExt } from './media.ts';
 import { recordConversion } from './connectors.ts';
 import { ACHIEVEMENTS, awardResolve } from './gamification.ts';
-import { addNote, addSystemNote, applyStatus, assign, ensureConversation, normalizePhone, receiveInbound, send, SendBlocked, upsertContact, windowOpen, hasPhone, type Draft } from './messaging.ts';
+import { addNote, addSystemNote, applyStatus, assign, ensureConversation, normalizePhone, receiveInbound, send, SendBlocked, upsertContact, windowOpen, hasPhone, markInboundRead, receiveReaction, sendReaction, type Draft } from './messaging.ts';
 
 
 // --- Masking: agents see just enough of a customer's details to do the job ---
@@ -66,8 +66,19 @@ function viewContact(u: User, c: any) {
   return out;
 }
 
+/** A file is for its uploader, for admins, and for anyone who can see a chat it appears in. */
+function canFetchFile(u: User, file: string) {
+  if (u.role === 'admin') return true;
+  if (get<{ user_id: number | null }>('SELECT user_id FROM media WHERE file = ?', file)?.user_id === u.id) return true;
+  return all<{ conversation_id: number }>("SELECT DISTINCT conversation_id FROM messages WHERE json_extract(payload, '$.mediaFile') = ?", file)
+    .some((m) => canSeeConversation(u, m.conversation_id));
+}
+
 function viewMessage(u: User, m: any) {
-  const payload = parse<Record<string, any>>(m.payload, {});
+  const payload = parse<any>(m.payload, {});
+  if (m.kind === 'contacts' && masks(u) && Array.isArray(payload)) {
+    for (const c of payload) c.phones = (c.phones ?? []).map((p: string) => maskPhone(p));
+  }
   let body = masks(u) ? maskCards(m.body) : m.body;
   const hidden = hiddenFields(u);
   if (payload.answers && hidden.size) {
@@ -276,6 +287,7 @@ export function registerRoutes(app: FastifyInstance) {
   app.post('/api/conversations/:id/read', { preHandler: anyone }, (req) => {
     const id = seeConversation(req);
     run('UPDATE conversations SET unread = 0 WHERE id = ?', id);
+    markInboundRead(id);
     publish({ type: 'conversation', id });
     return { ok: true };
   });
@@ -288,12 +300,26 @@ export function registerRoutes(app: FastifyInstance) {
     else if (b.mediaFile) {
       const file = basename(String(b.mediaFile));
       if (!existsSync(join(config.mediaDir, file))) fail(400, 'That attachment no longer exists');
-      draft = { kind: 'media', body: String(b.body ?? ''), mediaFile: file, mime: String(b.mime), fileName: String(b.fileName ?? file) };
+      // The stored type is the one we checked at upload. The request's own claim is only a fallback for older files.
+      const known = get<{ mime: string }>('SELECT mime FROM media WHERE file = ?', file);
+      draft = { kind: 'media', body: String(b.body ?? ''), mediaFile: file, mime: known?.mime ?? String(b.mime), fileName: String(b.fileName ?? file) };
     } else {
       if (!String(b.body ?? '').trim()) fail(400, 'Message is empty');
       draft = { kind: 'text', body: String(b.body) };
     }
-    return { id: await send(id, draft, { userId: req.user.id, via: req.headers.authorization ? 'api' : 'agent' }) };
+    const replyTo = b.replyTo ? Number(b.replyTo) : undefined;
+    if (replyTo && !get('SELECT 1 FROM messages WHERE id = ? AND conversation_id = ?', replyTo, id)) fail(400, 'That message is not in this chat');
+    return { id: await send(id, draft, { userId: req.user.id, via: req.headers.authorization ? 'api' : 'agent', replyTo }) };
+  });
+
+  app.post('/api/messages/:id/reaction', { preHandler: anyone }, async (req) => {
+    const messageId = Number((req.params as any).id);
+    const m = get<{ conversation_id: number }>('SELECT conversation_id FROM messages WHERE id = ?', messageId);
+    if (!m || !canSeeConversation(req.user, m.conversation_id)) fail(404, 'Message not found');
+    const emoji = String((req.body as any)?.emoji ?? '');
+    if ([...emoji].length > 8) fail(400, 'Pick one emoji');
+    await sendReaction(messageId, emoji);
+    return { ok: true };
   });
 
   app.post('/api/conversations/:id/notes', { preHandler: anyone }, (req) => {
@@ -680,36 +706,65 @@ export function registerRoutes(app: FastifyInstance) {
     all('SELECT a.*, u.name user_name, k.name api_key_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN api_keys k ON k.id = a.api_key_id ORDER BY a.id DESC LIMIT 200'));
 
   // --- Media ---
-  app.post('/api/media', { preHandler: anyone }, (req) => {
+  // base64 adds a third, so the biggest allowed file (a 25 MB document) needs a bigger body than the rest of the API.
+  app.post('/api/media', { preHandler: anyone, bodyLimit: 36 * 1024 * 1024 }, (req) => {
     const { name, mime, data } = req.body as any;
-    const ext = MEDIA_TYPES[mime];
-    if (!ext) fail(415, 'Attach a PNG, JPG, WEBP or PDF file');
+    const ext = uploadExt(mime);
+    if (!ext) fail(415, 'Attach an image, PDF, voice note, audio or MP4 video file');
     const buf = Buffer.from(String(data), 'base64');
-    if (buf.length > 8 * 1024 * 1024) fail(413, 'Files can be up to 8 MB');
-    const file = saveMedia(buf, ext);
-    return { mediaFile: file, mime, fileName: basename(String(name || file)) };
+    const limit = ext === 'pdf' ? MAX_UPLOAD.document : ['png', 'jpg', 'webp'].includes(ext) ? MAX_UPLOAD.image : MAX_UPLOAD.audioVideo;
+    if (buf.length > limit) fail(413, `Files of this kind can be up to ${limit / 1024 / 1024} MB`);
+    // The declared type is only a claim. The bytes decide.
+    const found = detectMedia(buf);
+    if (!found || !sameKind(found.ext, ext)) fail(415, "That file doesn't match its type");
+    const file = saveMedia(buf, ext, { mime: canonicalMime(ext), name: String(name || ''), userId: req.user.id });
+    return { mediaFile: file, mime: canonicalMime(ext), fileName: basename(String(name || file)) };
   });
 
   app.get('/api/media/:file', { preHandler: anyone }, (req, reply) => {
     const file = basename((req.params as any).file);
     const path = join(config.mediaDir, file);
-    if (!existsSync(path)) fail(404, 'File not found');
+    if (!existsSync(path) || !canFetchFile(req.user, file)) fail(404, 'File not found');
     const ext = file.split('.').pop() ?? '';
-    const mime = Object.entries(MEDIA_TYPES).find(([, e]) => e === ext)?.[0] ?? 'application/octet-stream';
-    reply.header('content-type', mime);
-    if (!mime.startsWith('image/')) reply.header('content-disposition', `attachment; filename="${file}"`);
-    return reply.send(createReadStream(path));
+    const size = statSync(path).size;
+    reply.header('content-type', mimeOfExt(ext)).header('accept-ranges', 'bytes');
+    if (!isInline(ext)) reply.header('content-disposition', `attachment; filename="${file}"`);
+    const header = req.headers.range;
+    if (header) {
+      const range = parseRange(header, size);
+      if (!range) return reply.status(416).header('content-range', `bytes */${size}`).send();
+      return reply.status(206).header('content-range', `bytes ${range.start}-${range.end}/${size}`).header('content-length', range.end - range.start + 1)
+        .send(createReadStream(path, { start: range.start, end: range.end }));
+    }
+    return reply.header('content-length', size).send(createReadStream(path));
   });
 
   // --- Simulator: play the customer ---
   app.post('/api/simulator/inbound', { preHandler: anyone }, async (req) => {
-    const { channelId, from, name, body, form, bsuid, username } = req.body as any;
+    const { channelId, from, name, body, form, bsuid, username, voice, location, reactionTo, emoji } = req.body as any;
     const channel = getChannel(Number(channelId));
     if (channel?.type !== 'simulator') fail(400, 'Pick a simulator channel');
     // "Hide my number": the customer is known by a username and BSUID only, as on real WhatsApp.
     const hidden = !!bsuid;
-    if ((!hidden && !normalizePhone(String(from ?? ''))) || !(String(body ?? '').trim() || form)) fail(400, 'A phone number and a message are required');
-    return receiveInbound({ channelId: channel!.id, from: hidden ? '' : String(from), bsuid: hidden ? String(bsuid) : undefined, username: hidden ? String(username ?? '') : undefined, name: String(name ?? ''), body: String(body ?? ''), form });
+    if ((!hidden && !normalizePhone(String(from ?? ''))) || !(String(body ?? '').trim() || form || voice || location || reactionTo)) fail(400, 'A phone number and a message are required');
+    const who = { channelId: channel!.id, from: hidden ? '' : String(from), bsuid: hidden ? String(bsuid) : undefined, username: hidden ? String(username ?? '') : undefined, name: String(name ?? '') };
+    if (reactionTo) {
+      // Simulator messages have no WhatsApp id, so give the target one before reacting to it.
+      const t = get<{ id: number; external_id: string | null }>('SELECT m.id, m.external_id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ? AND c.channel_id = ?', Number(reactionTo), channel!.id) ?? fail(404, 'Message not found');
+      const ext = t.external_id ?? `sim_msg_${t.id}`;
+      if (!t.external_id) run('UPDATE messages SET external_id = ? WHERE id = ?', ext, t.id);
+      receiveReaction(channel!.id, ext, String(emoji ?? ''));
+      return { ok: true };
+    }
+    if (voice) {
+      const file = saveMedia(Buffer.concat([Buffer.from('OggS'), Buffer.alloc(32)]), 'ogg', { mime: 'audio/ogg', name: 'voice.ogg' });
+      return receiveInbound({ ...who, body: '', kind: 'media', payload: { mediaFile: file, mime: 'audio/ogg', fileName: 'voice.ogg', mediaType: 'audio', voice: true } });
+    }
+    if (location) {
+      const l = { lat: Number(location.lat), lng: Number(location.lng), name: String(location.name ?? ''), address: String(location.address ?? '') };
+      return receiveInbound({ ...who, body: `📍 ${l.name || l.address || 'Location'}`, kind: 'location', payload: l });
+    }
+    return receiveInbound({ ...who, body: String(body ?? ''), form });
   });
 
   app.get('/api/simulator/thread', { preHandler: anyone }, (req) => {

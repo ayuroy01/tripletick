@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { config } from '../config.ts';
+import { MAX_INBOUND } from '../media.ts';
 import { channelConfig, type Channel, type ChannelAdapter, type Outbound } from './index.ts';
 
 export interface WhatsAppConfig { phoneNumberId: string; wabaId: string; accessToken: string; appSecret: string; verifyToken: string }
@@ -31,16 +32,19 @@ async function uploadMedia(cfg: WhatsAppConfig, m: Extract<Outbound, { kind: 'me
 /** Builds the Cloud API message body. WhatsApp allows at most 3 reply buttons of 20 characters. */
 export async function toCloudPayload(cfg: WhatsAppConfig, m: Outbound) {
   // Customers whose number is hidden are stored as '@<BSUID>' and are addressed with `recipient`.
-  const base = { messaging_product: 'whatsapp', recipient_type: 'individual', ...(m.to.startsWith('@') ? { recipient: m.to.slice(1) } : { to: m.to.replace(/\D/g, '') }) };
+  const base = { messaging_product: 'whatsapp', recipient_type: 'individual', ...(m.replyTo ? { context: { message_id: m.replyTo } } : {}), ...(m.to.startsWith('@') ? { recipient: m.to.slice(1) } : { to: m.to.replace(/\D/g, '') }) };
   switch (m.kind) {
     case 'text':
       return { ...base, type: 'text', text: { body: m.body, preview_url: true } };
     case 'media': {
       const id = await uploadMedia(cfg, m);
-      return m.mime.startsWith('image/')
-        ? { ...base, type: 'image', image: { id, caption: m.body } }
-        : { ...base, type: 'document', document: { id, caption: m.body, filename: m.fileName } };
+      if (m.mime.startsWith('image/')) return { ...base, type: 'image', image: { id, caption: m.body } };
+      if (m.mime.startsWith('audio/')) return { ...base, type: 'audio', audio: { id } }; // WhatsApp allows no caption on audio
+      if (m.mime.startsWith('video/')) return { ...base, type: 'video', video: { id, caption: m.body } };
+      return { ...base, type: 'document', document: { id, caption: m.body, filename: m.fileName } };
     }
+    case 'reaction':
+      return { ...base, type: 'reaction', reaction: { message_id: m.targetExternalId, emoji: m.emoji } };
     case 'buttons':
       return {
         ...base,
@@ -83,6 +87,10 @@ export async function toCloudPayload(cfg: WhatsAppConfig, m: Outbound) {
 }
 
 export const whatsappCloud: ChannelAdapter = {
+  async markRead(channel: Channel, externalId: string) {
+    const cfg = channelConfig<WhatsAppConfig>(channel);
+    await postJson(cfg, `${cfg.phoneNumberId}/messages`, { messaging_product: 'whatsapp', status: 'read', message_id: externalId });
+  },
   async send(channel: Channel, message: Outbound) {
     const cfg = channelConfig<WhatsAppConfig>(channel);
     const res = await postJson(cfg, `${cfg.phoneNumberId}/messages`, await toCloudPayload(cfg, message));
@@ -100,9 +108,17 @@ export function verifySignature(raw: Buffer, header: unknown, appSecret: string)
 
 export interface ParsedInbound {
   phoneNumberId: string; from: string; bsuid?: string; username?: string; name: string; externalId: string;
+  kind: 'text' | 'media' | 'location' | 'contacts'; body: string; mediaId?: string; mime?: string; fileName?: string;
+  /** Which kind of file it is on WhatsApp: image, audio, video, sticker or document. */
+  mediaType?: string; voice?: boolean;
+  location?: { lat: number; lng: number; name: string; address: string };
+  contacts?: { name: string; phones: string[] }[];
+  /** A reaction is not a message: it decorates the message with this external id. An empty emoji removes it. */
+  reaction?: { targetId: string; emoji: string };
+  /** External id of the message this one answers. */
+  replyTo?: string;
   /** A notice that the customer's number or user id changed. It carries no message of its own. */
   system?: { type: string; bsuid?: string; previousBsuid?: string; phone?: string };
-  kind: 'text' | 'media'; body: string; mediaId?: string; mime?: string; fileName?: string;
   referral?: { source: string; headline: string; clickId?: string };
   form?: Record<string, unknown>;
 }
@@ -149,11 +165,24 @@ export function parseWebhook(payload: any) {
         const media = m[m.type]?.id ? m[m.type] : undefined;
         const flow = m.interactive?.nfm_reply;
         const body = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? media?.caption ?? '';
+        const who = { phoneNumberId, from: m.from ? `+${m.from}` : '', bsuid, username: profile(m.from, bsuid).username || undefined, name: profile(m.from, bsuid).name, externalId: m.id };
+        if (m.type === 'reaction' && m.reaction?.message_id) {
+          messages.push({ ...who, kind: 'text', body: '', reaction: { targetId: String(m.reaction.message_id), emoji: String(m.reaction.emoji ?? '') } });
+          continue;
+        }
+        const loc = m.type === 'location' ? m.location : undefined;
+        const shared = m.type === 'contacts' && Array.isArray(m.contacts)
+          ? m.contacts.map((c: any) => ({ name: String(c?.name?.formatted_name ?? c?.name?.first_name ?? ''), phones: (c?.phones ?? []).map((p: any) => String(p?.phone ?? '')).filter(Boolean) }))
+          : undefined;
+        const kind = media ? 'media' : loc ? 'location' : shared ? 'contacts' : 'text';
         messages.push({
-          phoneNumberId, from: m.from ? `+${m.from}` : '', bsuid, username: profile(m.from, bsuid).username || undefined, name: profile(m.from, bsuid).name, externalId: m.id,
+          ...who,
           form: flow ? parseFormReply(flow.response_json) : undefined,
-          kind: media ? 'media' : 'text', body: body || (media || flow ? '' : `[unsupported ${m.type} message]`),
-          mediaId: media?.id, mime: media?.mime_type, fileName: media?.filename,
+          kind, body: loc ? `📍 ${loc.name || loc.address || 'Location'}` : shared ? `👤 ${shared.map((c: any) => c.name || 'Contact').join(', ')}`
+            : body || (media || flow ? '' : `[unsupported ${m.type} message]`),
+          mediaId: media?.id, mime: media?.mime_type, fileName: media?.filename, mediaType: media ? m.type : undefined, voice: media && m.type === 'audio' ? !!media.voice : undefined,
+          location: loc ? { lat: Number(loc.latitude), lng: Number(loc.longitude), name: String(loc.name ?? ''), address: String(loc.address ?? '') } : undefined,
+          contacts: shared, replyTo: m.context?.id ? String(m.context.id) : undefined,
           referral: m.referral ? { source: m.referral.source_type ?? 'ad', headline: m.referral.headline ?? '', clickId: m.referral.ctwa_clid } : undefined,
         });
       }
@@ -188,11 +217,26 @@ function parseFormReply(json: unknown): Record<string, unknown> {
 export const callAction = (cfg: WhatsAppConfig, body: Record<string, unknown>) =>
   postJson(cfg, `${cfg.phoneNumberId}/calls`, { messaging_product: 'whatsapp', ...body });
 
-export async function downloadMedia(cfg: WhatsAppConfig, mediaId: string): Promise<Buffer> {
+export class MediaTooLarge extends Error {}
+
+/** Meta's two-step download. The size is checked up front and again while streaming, so a huge file is never held in memory. */
+export async function downloadMedia(cfg: WhatsAppConfig, mediaId: string, limit = MAX_INBOUND): Promise<Buffer> {
   const meta = await call(cfg, mediaId);
-  const res = await fetch(meta.url, { headers: { authorization: `Bearer ${cfg.accessToken}` }, signal: AbortSignal.timeout(30000) });
+  if (Number(meta.file_size) > limit) throw new MediaTooLarge('File is too large');
+  const res = await fetch(meta.url, { headers: { authorization: `Bearer ${cfg.accessToken}` }, signal: AbortSignal.timeout(60000) });
   if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
-  return Buffer.from(await res.arrayBuffer());
+  const reader = res.body?.getReader();
+  if (!reader) return Buffer.from(await res.arrayBuffer());
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) { await reader.cancel(); throw new MediaTooLarge('File is too large'); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
 }
 
 export async function fetchTemplates(cfg: WhatsAppConfig): Promise<any[]> {

@@ -5,17 +5,21 @@ import { whatsappCloud } from './whatsapp.ts';
 
 export interface Channel { id: number; type: string; name: string; phone: string; config: string; enabled: number }
 
-export type Outbound =
+export type Outbound = (
   | { kind: 'text'; to: string; body: string }
   | { kind: 'media'; to: string; body: string; filePath: string; mime: string; fileName: string }
   | { kind: 'buttons'; to: string; body: string; options: string[] }
   | { kind: 'template'; to: string; name: string; language: string; params: string[] }
   | { kind: 'flow'; to: string; body: string; cta: string; flowId: string; screen: string; token: string }
-  | { kind: 'call_permission'; to: string; body: string };
+  | { kind: 'call_permission'; to: string; body: string }
+  | { kind: 'reaction'; to: string; targetExternalId: string; emoji: string }
+) & { replyTo?: string };
 
 /** Every messaging provider implements this. Add a new channel by adding one adapter. */
 export interface ChannelAdapter {
   send(channel: Channel, message: Outbound): Promise<{ externalId: string }>;
+  /** Tells the customer's phone we have read their latest message. Optional, and best effort. */
+  markRead?(channel: Channel, externalId: string): Promise<void>;
 }
 
 const adapters: Record<string, ChannelAdapter> = { simulator, whatsapp_cloud: whatsappCloud };
