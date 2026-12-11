@@ -9,7 +9,7 @@ export type Outbound = (
   | { kind: 'text'; to: string; body: string }
   | { kind: 'media'; to: string; body: string; filePath: string; mime: string; fileName: string }
   | { kind: 'buttons'; to: string; body: string; options: string[] }
-  | { kind: 'template'; to: string; name: string; language: string; params: string[] }
+  | { kind: 'template'; to: string; name: string; language: string; components: unknown[] }
   | { kind: 'flow'; to: string; body: string; cta: string; flowId: string; screen: string; token: string }
   | { kind: 'call_permission'; to: string; body: string }
   | { kind: 'reaction'; to: string; targetExternalId: string; emoji: string }
@@ -20,6 +20,8 @@ export interface ChannelAdapter {
   send(channel: Channel, message: Outbound): Promise<{ externalId: string }>;
   /** Tells the customer's phone we have read their latest message. Optional, and best effort. */
   markRead?(channel: Channel, externalId: string): Promise<void>;
+  /** Gets a stored file onto the provider so a template header can point at it, and returns the provider's id for it. */
+  uploadHeader?(channel: Channel, file: { path: string; mime: string; name: string }): Promise<string>;
 }
 
 const adapters: Record<string, ChannelAdapter> = { simulator, whatsapp_cloud: whatsappCloud };

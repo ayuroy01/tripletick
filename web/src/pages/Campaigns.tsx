@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../lib/api';
 import { dial } from '../lib/call';
-import { Empty, Modal, PageHead, SensitiveWarning, useApp, useData } from '../lib/ui';
+import { Empty, Modal, PageHead, useApp, useData } from '../lib/ui';
+import { TemplateForm } from './TemplateForm';
 
 export function Campaigns() {
   const [tab, setTab] = useState('broadcasts');
@@ -47,7 +48,9 @@ function Broadcasts() {
   const { data: channels } = useData<any[]>(() => api.get('/channels'));
   const approved = templates?.filter((t) => t.status === 'APPROVED') ?? [];
   const [segment, setSegment] = useState('');
-  const { data: preview } = useData<any>(() => (creating ? api.post('/broadcasts/preview', { segmentId: segment || undefined }) : Promise.resolve(null)), [creating, segment]);
+  const [templateId, setTemplateId] = useState('');
+  const chosen = templateId || String(approved[0]?.id ?? '');
+  const { data: preview } = useData<any>(() => (creating ? api.post('/broadcasts/preview', { segmentId: segment || undefined, templateId: chosen || undefined }) : Promise.resolve(null)), [creating, segment, chosen]);
 
   const create = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -96,7 +99,7 @@ function Broadcasts() {
         <Modal title="New broadcast" onClose={() => setCreating(false)}>
           <form className="form" onSubmit={create}>
             <label>Name<input name="name" required /></label>
-            <label>Template (approved only)<select name="templateId" required>{approved.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+            <label>Template (approved only)<select name="templateId" required value={chosen} onChange={(e) => setTemplateId(e.target.value)}>{approved.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
             <label>Send from<select name="channelId" required>{channels?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
             <label>Audience<select name="segmentId" value={segment} onChange={(e) => setSegment(e.target.value)}><option value="">All contacts</option>{segments?.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.size})</option>)}</select></label>
             <label>Schedule (leave empty to send now)<input type="datetime-local" name="when" /></label>
@@ -106,6 +109,13 @@ function Broadcasts() {
                 : 'Counting who would get this…'}
               {' '}People without consent, or who got a broadcast recently, are skipped automatically.
             </p>
+            {preview?.missing > 0 && <p className="warn small" role="alert" data-testid="broadcast-missing">{preview.missing} {preview.missing === 1 ? 'person has' : 'people have'} no value for a placeholder and no fallback, so {preview.missing === 1 ? 'they' : 'they'} will fail to send. Add a fallback to the template or fill in the field.</p>}
+            {preview?.samples?.length > 0 && (
+              <div className="tpl-samples" data-testid="broadcast-samples">
+                <p className="muted small">What three of them would read:</p>
+                {preview.samples.map((s: any, i: number) => <div key={i} className="bubble out"><span className="muted small">{s.name}</span><div style={{ whiteSpace: 'pre-wrap' }}>{s.text}</div></div>)}
+              </div>
+            )}
             <button className="btn primary">Create broadcast</button>
           </form>
         </Modal>
@@ -135,59 +145,46 @@ function Skipped({ id, count }: { id: number; count: number }) {
 }
 
 function Templates() {
-  const [draft, setDraft] = useState({ body: '', variables: '' });
   const { toast } = useApp();
   const { data, refresh } = useData<any[]>(() => api.get('/templates'));
   const { data: channels } = useData<any[]>(() => api.get('/channels'));
-  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<any | 'new'>();
+  const [rejected, setRejected] = useState<{ name: string; reason: string }>();
 
-  const create = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+  const submit = (t: any) => api.post(`/templates/${t.id}/submit`).then(() => { setRejected(undefined); refresh(); }).catch((e) => { setRejected({ name: t.name, reason: e.message }); });
+  const sync = async () => {
+    const wa = channels?.filter((c) => c.type === 'whatsapp_cloud') ?? [];
     try {
-      await api.post('/templates', {
-        ...f, name: f.name.toLowerCase().replace(/\W+/g, '_'),
-        channel_id: f.channel_id ? Number(f.channel_id) : null,
-        buttons: f.buttons.split(',').map((s) => s.trim()).filter(Boolean),
-        variables: f.variables.split(',').map((s) => s.trim()).filter(Boolean),
-      });
-      setCreating(false);
+      let n = 0;
+      for (const c of wa) n += (await api.post(`/channels/${c.id}/sync-templates`)).synced;
+      toast(`Synced ${n} templates`);
       refresh();
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    }
+    } catch (err) { toast((err as Error).message, 'error'); }
   };
+  const needsMapping = (t: any) => t.external_id && !Object.keys(t.mapping ?? {}).length && !(t.variables ?? []).length && /\{\{/.test(JSON.stringify(t.components ?? []));
 
   return (
     <>
-      <div className="row"><button className="btn primary" onClick={() => setCreating(true)}>New template</button></div>
+      <div className="row"><button className="btn primary" onClick={() => setEditing('new')}>New template</button>{channels?.some((c) => c.type === 'whatsapp_cloud') && <button className="btn" onClick={sync}>Sync from Meta</button>}</div>
+      {rejected && <div className="card" role="alert" data-testid="template-rejected"><b>Meta did not accept {rejected.name}.</b> <span>{rejected.reason}</span></div>}
       <div className="card table-wrap">
         <table>
           <thead><tr><th>Name</th><th>Category</th><th>Body</th><th>Status</th><th /></tr></thead>
           <tbody>{data?.map((t) => (
             <tr key={t.id}>
-              <td>{t.name}</td><td>{t.category}</td><td>{t.body}</td><td>{t.status}</td>
+              <td>{t.name}{t.quality && <span className="muted small"> · quality {t.quality.toLowerCase()}</span>}</td><td>{t.category}</td><td>{t.body}{needsMapping(t) && <span className="warn small"> Choose what fills its placeholders before sending.</span>}</td><td>{t.status}</td>
               <td className="row">
-                {t.status === 'DRAFT' && <button className="btn small" onClick={() => api.post(`/templates/${t.id}/submit`).then(refresh).catch((e) => toast(e.message, 'error'))}>Submit</button>}
+                <button className="btn small" onClick={() => setEditing(t)}>{t.external_id ? 'Fill-ins' : 'Edit'}</button>
+                {t.status === 'DRAFT' && <button className="btn small" onClick={() => submit(t)}>Submit</button>}
                 <button className="btn small danger" onClick={() => { if (confirm(`Delete ${t.name}?`)) api.del(`/templates/${t.id}`).then(refresh).catch((e) => toast(e.message, 'error')); }}>Delete</button>
               </td>
             </tr>
           ))}</tbody>
         </table>
       </div>
-      {creating && (
-        <Modal title="New template" onClose={() => setCreating(false)}>
-          <form className="form" onSubmit={create}>
-            <label>Name<input name="name" required placeholder="spring_sale" /></label>
-            <label>Category<select name="category"><option>MARKETING</option><option>UTILITY</option><option>AUTHENTICATION</option></select></label>
-            <label>Channel<select name="channel_id"><option value="">Simulator (instant approval)</option>{channels?.filter((c) => c.type === 'whatsapp_cloud').map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-            <label>Body, with {'{{1}}'} style placeholders<textarea name="body" required rows={3} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} /></label>
-            <label>Placeholder values, in order<input name="variables" placeholder="first_name, city" onChange={(e) => setDraft((d) => ({ ...d, variables: e.target.value }))} /></label>
-            <SensitiveWarning texts={[draft.body]} variables={draft.variables} />
-            <label>Footer<input name="footer" defaultValue="Reply STOP to unsubscribe" /></label>
-            <label>Quick reply buttons, comma separated<input name="buttons" /></label>
-            <button className="btn primary">Save draft</button>
-          </form>
+      {editing && (
+        <Modal title={editing === 'new' ? 'New template' : editing.name} onClose={() => setEditing(undefined)}>
+          <TemplateForm initial={editing === 'new' ? undefined : editing} channels={channels ?? []} onClose={() => setEditing(undefined)} onSaved={refresh} />
         </Modal>
       )}
     </>

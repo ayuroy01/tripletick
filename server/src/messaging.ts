@@ -6,6 +6,7 @@ import { audit, get, getSettings, insert, parse, run, all, tx } from './db.ts';
 import { emitWebhook, publish } from './events.ts';
 import { detectMood } from './ai.ts';
 import { awardReply } from './gamification.ts';
+import { buildTemplateComponents, cacheMediaId, cachedMediaId, mediaHeaderFormat, missingMessage } from './templates.ts';
 
 export const SESSION_WINDOW_MS = 24 * 3600e3;
 /** How long bots and the AI stay quiet after a person writes in a chat. */
@@ -349,20 +350,6 @@ export type Draft =
 
 interface SendOpts { userId?: number; via?: 'agent' | 'bot' | 'ai' | 'broadcast' | 'system' | 'api'; /** id of a message in this chat to quote */ replyTo?: number }
 
-export function renderTemplate(t: { body: string; variables: string }, contact: { name: string; phone: string; email: string; fields: string }) {
-  const vars = parse<string[]>(t.variables, []);
-  const fields = parse<Record<string, string>>(contact.fields, {});
-  const firstName = contact.name.split(' ')[0] || 'there';
-  const params = vars.map((v) => {
-    if (v === 'name') return contact.name || 'there';
-    if (v === 'first_name') return firstName;
-    if (v === 'phone') return hasPhone(contact.phone) ? contact.phone : '';
-    if (v === 'email') return contact.email;
-    return fields[v] ?? '';
-  });
-  return { params, text: t.body.replace(/\{\{(\d+)\}\}/g, (_, n) => params[Number(n) - 1] ?? '') };
-}
-
 /**
  * A short, stable label for why a send failed: Meta's error code, `network` when we never got an answer,
  * `http_<status>` otherwise. A wait Meta asked for is appended as `;retry=<seconds>`.
@@ -408,10 +395,24 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
     if (!hasPhone(to) && String(t.category).toUpperCase() === 'AUTHENTICATION') throw new SendBlocked('phone_required', 'Login code templates need a phone number, and this customer has only a WhatsApp username.');
     const problem = templateConsentProblem(c, t.category);
     if (problem) throw new SendBlocked('consent_required', problem);
-    const r = renderTemplate(t, c);
-    body = r.text;
-    payload = { template: t.name, header: t.header, footer: t.footer, buttons: parse(t.buttons, []) };
-    outbound = { kind: 'template', to, name: t.name, language: t.language, params: r.params };
+    let built = buildTemplateComponents(t, c);
+    const problem2 = missingMessage(built);
+    if (problem2) throw new SendBlocked('template_value_missing', problem2);
+    if (t.header_media && mediaHeaderFormat(t)) {
+      const file = get<{ mime: string; name: string }>('SELECT mime, name FROM media WHERE file = ?', t.header_media);
+      if (!file) throw new SendBlocked('template_value_missing', 'The header file for this template is gone. Pick it again.');
+      let headerMediaId = cachedMediaId(t.header_media, channel.id);
+      if (!headerMediaId) {
+        // Uploaded here, before the message exists, so a failed upload leaves no half-sent bubble.
+        headerMediaId = await adapterFor(channel.type).uploadHeader?.(channel, { path: join(config.mediaDir, t.header_media), mime: file.mime, name: file.name ?? t.header_media })
+          .catch((e) => { throw new SendBlocked('media_upload_failed', `Could not upload the template's header file: ${(e as Error).message}`); });
+        if (headerMediaId) cacheMediaId(t.header_media, channel.id, headerMediaId);
+      }
+      built = buildTemplateComponents(t, c, { headerMediaId });
+    }
+    body = built.text;
+    payload = { template: t.name, header: built.header, footer: t.footer, buttons: parse(t.buttons, []) };
+    outbound = { kind: 'template', to, name: t.name, language: t.language, components: built.components };
   } else if (draft.kind === 'form') {
     const f = get<any>('SELECT * FROM forms WHERE id = ?', draft.formId);
     if (!f) throw new SendBlocked('not_found', 'Form not found');

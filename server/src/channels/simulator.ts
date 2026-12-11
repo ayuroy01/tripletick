@@ -13,6 +13,7 @@ export let simulatorDelays = { delivered: 700, read: 2200 };
 export const setSimulatorDelays = (d: typeof simulatorDelays) => { simulatorDelays = d; };
 
 export const simulator: ChannelAdapter = {
+  async uploadHeader(_channel, file) { return `sim_media_${file.name}`; },
   async send() {
     const externalId = `sim_${randomUUID()}`;
     setTimeout(() => onStatus(externalId, 'delivered'), simulatorDelays.delivered).unref();

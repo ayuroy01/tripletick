@@ -12,7 +12,8 @@ import {
 } from './auth.ts';
 import { broadcastStatsAll, launch, previewAudience, retarget, segmentContacts, type Rule } from './broadcasts.ts';
 import { channelConfig, getChannel, publicChannel, type Channel } from './channels/index.ts';
-import { fetchTemplates, submitTemplate, type WhatsAppConfig } from './channels/whatsapp.ts';
+import { fetchTemplates, submitTemplate, uploadSample, type WhatsAppConfig } from './channels/whatsapp.ts';
+import { mediaHeaderFormat, submissionComponents } from './templates.ts';
 import { config } from './config.ts';
 import { all, audit, DEFAULT_SETTINGS, get, getSettings, insert, parse, run, setSetting, tx } from './db.ts';
 import { publish, subscribe, type LiveEvent } from './events.ts';
@@ -448,17 +449,26 @@ export function registerRoutes(app: FastifyInstance) {
   });
 
   // --- Templates ---
-  const viewTemplate = (t: any) => ({ ...t, buttons: parse(t.buttons, []), variables: parse(t.variables, []) });
-  crud(app, 'templates', 'templates', ['name', 'language', 'category', 'header', 'body', 'footer', 'buttons', 'variables', 'channel_id'], leads, viewTemplate);
+  const viewTemplate = (t: any) => ({ ...t, buttons: parse(t.buttons, []), variables: parse(t.variables, []), components: parse(t.components, []), mapping: parse(t.mapping, {}) });
+  crud(app, 'templates', 'templates', ['name', 'language', 'category', 'header', 'body', 'footer', 'buttons', 'variables', 'components', 'mapping', 'header_media', 'channel_id'], leads, viewTemplate);
 
   app.post('/api/templates/:id/submit', { preHandler: leads }, async (req) => {
     const id = Number((req.params as any).id);
     const t = get<any>('SELECT * FROM templates WHERE id = ?', id) ?? fail(404, 'Template not found');
     const channel = t.channel_id ? getChannel(t.channel_id) : undefined;
     if (channel?.type === 'whatsapp_cloud') {
-      const res = await submitTemplate(channelConfig<WhatsAppConfig>(channel), {
-        ...t, buttons: parse<string[]>(t.buttons, []), samples: parse<string[]>(t.variables, []).map((v) => `sample ${v}`),
-      }).catch((e) => fail(502, `Meta rejected the template: ${e.message}`));
+      const cfg = channelConfig<WhatsAppConfig>(channel);
+      let headerHandle: string | undefined;
+      if (mediaHeaderFormat(t)) {
+        if (!cfg.appId) fail(400, 'Add the Meta app id to this channel first: Meta needs it to take the sample file for the header.');
+        const file = t.header_media && get<{ mime: string; name: string }>('SELECT mime, name FROM media WHERE file = ?', t.header_media);
+        if (!file) fail(400, 'Pick a sample picture, video or document for the header first.');
+        headerHandle = await uploadSample(cfg, { path: join(config.mediaDir, t.header_media), mime: (file as any).mime, name: (file as any).name ?? t.header_media })
+          .catch((e) => fail(502, `Meta would not take the sample file: ${e.message}`));
+      }
+      const { components, named } = submissionComponents(t, { headerHandle });
+      const res = await submitTemplate(cfg, { name: t.name, language: t.language, category: t.category, components, named })
+        .catch((e) => fail(502, `Meta rejected the template: ${e.message}`));
       run('UPDATE templates SET status = ?, external_id = ? WHERE id = ?', res.status ?? 'PENDING', res.id ?? null, id);
     } else {
       run("UPDATE templates SET status = 'APPROVED' WHERE id = ?", id); // the simulator has no review queue
@@ -473,19 +483,31 @@ export function registerRoutes(app: FastifyInstance) {
     if (channel.type !== 'whatsapp_cloud') fail(400, 'Only WhatsApp channels have templates to sync');
     const remote = await fetchTemplates(channelConfig<WhatsAppConfig>(channel)).catch((e) => fail(502, e.message));
     tx(() => {
+      const seen = new Set<string>();
       for (const r of remote) {
         const part = (type: string) => r.components?.find((c: any) => c.type === type);
         const body = part('BODY')?.text ?? '';
-        const vars = [...new Set<string>(body.match(/\{\{\d+\}\}/g) ?? [])].map(() => 'name');
-        const found = get<{ id: number; variables: string }>('SELECT id, variables FROM templates WHERE channel_id = ? AND name = ? AND language = ?', id, r.name, r.language);
-        if (found) run('UPDATE templates SET status = ?, external_id = ?, body = ? WHERE id = ?', r.status, r.id, body, found.id);
-        else {
+        const header = part('HEADER')?.format && part('HEADER').format !== 'TEXT' ? '' : part('HEADER')?.text ?? '';
+        const footer = part('FOOTER')?.text ?? '';
+        const buttons = JSON.stringify((part('BUTTONS')?.buttons ?? []).map((b: any) => b.text).filter(Boolean));
+        const components = JSON.stringify(r.components ?? []);
+        const quality = r.quality_score?.score ?? null;
+        seen.add(`${r.name}\u0000${r.language}`);
+        const found = get<{ id: number }>('SELECT id FROM templates WHERE channel_id = ? AND name = ? AND language = ?', id, r.name, r.language);
+        // Everything Meta owns is refreshed. `mapping` and `variables` are ours, so a sync never touches them.
+        if (found) {
+          run('UPDATE templates SET status = ?, external_id = ?, category = ?, header = ?, body = ?, footer = ?, buttons = ?, components = ?, quality = ? WHERE id = ?',
+            r.status, r.id, r.category, header, body, footer, buttons, components, quality, found.id);
+        } else {
           insert(
-            'INSERT INTO templates(name, language, category, header, body, footer, buttons, variables, status, channel_id, external_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-            r.name, r.language, r.category, part('HEADER')?.text ?? '', body, part('FOOTER')?.text ?? '',
-            JSON.stringify((part('BUTTONS')?.buttons ?? []).map((b: any) => b.text)), JSON.stringify(vars), r.status, id, r.id, Date.now(),
+            'INSERT INTO templates(name, language, category, header, body, footer, buttons, variables, components, quality, status, channel_id, external_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            r.name, r.language, r.category, header, body, footer, buttons, '[]', components, quality, r.status, id, r.id, Date.now(),
           );
         }
+      }
+      // A template Meta no longer lists was deleted there. Local drafts never reached Meta (no external id), so they stay.
+      for (const t of all<{ id: number; name: string; language: string }>("SELECT id, name, language FROM templates WHERE channel_id = ? AND external_id IS NOT NULL AND status != 'DELETED'", id)) {
+        if (!seen.has(`${t.name}\u0000${t.language}`)) run("UPDATE templates SET status = 'DELETED' WHERE id = ?", t.id);
       }
     });
     return { synced: remote.length };
@@ -532,7 +554,7 @@ export function registerRoutes(app: FastifyInstance) {
   });
 
   // Who a broadcast would reach, before anyone commits to it. Uses the same rules as launch.
-  app.post('/api/broadcasts/preview', { preHandler: leads }, (req) => previewAudience((req.body as any)?.segmentId ? Number((req.body as any).segmentId) : null));
+  app.post('/api/broadcasts/preview', { preHandler: leads }, (req) => previewAudience((req.body as any)?.segmentId ? Number((req.body as any).segmentId) : null, (req.body as any)?.templateId ? Number((req.body as any).templateId) : null));
 
   app.post('/api/broadcasts', { preHandler: leads }, (req) => {
     const b = req.body as any;

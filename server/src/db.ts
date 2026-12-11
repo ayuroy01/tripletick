@@ -128,6 +128,12 @@ export const MIGRATIONS: string[] = [
   // The chat list no longer shows form answers, and summaries are no longer stored because they may have been written for someone with more access.
   `UPDATE conversations SET last_preview = '📋 Form submitted' WHERE last_preview LIKE '📋 Form submitted%';
    UPDATE conversations SET summary = NULL;`,
+  // Full template support: Meta's component array is the source of truth for synced templates, and each placeholder maps to a contact field.
+  `ALTER TABLE templates ADD COLUMN components TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE templates ADD COLUMN mapping TEXT NOT NULL DEFAULT '{}';
+   ALTER TABLE templates ADD COLUMN header_media TEXT;
+   ALTER TABLE templates ADD COLUMN quality TEXT;
+   CREATE TABLE media_cache (file TEXT NOT NULL, channel_id INTEGER NOT NULL, external_id TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(file, channel_id));`,
 ];
 
 let db: DatabaseSync | undefined;

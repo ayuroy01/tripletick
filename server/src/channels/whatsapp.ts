@@ -4,7 +4,7 @@ import { config } from '../config.ts';
 import { MAX_INBOUND } from '../media.ts';
 import { channelConfig, type Channel, type ChannelAdapter, type Outbound } from './index.ts';
 
-export interface WhatsAppConfig { phoneNumberId: string; wabaId: string; accessToken: string; appSecret: string; verifyToken: string }
+export interface WhatsAppConfig { phoneNumberId: string; wabaId: string; accessToken: string; appSecret: string; verifyToken: string; /** Meta app id. Only needed to upload sample media when submitting a template with an image, video or document header. */ appId?: string }
 
 const graph = (path: string) => `https://graph.facebook.com/${config.graphVersion}/${path}`;
 
@@ -18,10 +18,15 @@ export class WhatsAppError extends Error {
   network = false;
 }
 
-async function call(cfg: WhatsAppConfig, path: string, init: RequestInit = {}) {
+const call = (cfg: WhatsAppConfig, path: string, init: RequestInit = {}) => callUrl(cfg, graph(path), init);
+
+/** The one place the access token leaves the server, so it only ever goes to Meta's Graph API. */
+async function callUrl(cfg: WhatsAppConfig, url: string, init: RequestInit = {}) {
+  const host = new URL(url).hostname;
+  if (host !== 'graph.facebook.com') throw new WhatsAppError(`Refusing to call ${host} with the WhatsApp access token`);
   let res: Response;
   try {
-    res = await fetch(graph(path), {
+    res = await fetch(url, {
       ...init,
       headers: { authorization: `Bearer ${cfg.accessToken}`, ...init.headers },
       signal: AbortSignal.timeout(20000),
@@ -32,7 +37,7 @@ async function call(cfg: WhatsAppConfig, path: string, init: RequestInit = {}) {
   const json: any = await res.json().catch(() => ({}));
   if (!res.ok) {
     const retryAfter = Number(res.headers.get('retry-after'));
-    throw Object.assign(new WhatsAppError(json?.error?.message ?? `WhatsApp API returned ${res.status}`), {
+    throw Object.assign(new WhatsAppError(metaMessage(json) ?? `WhatsApp API returned ${res.status}`), {
       code: json?.error?.code, status: res.status, ...(retryAfter > 0 ? { retryAfter } : {}),
     });
   }
@@ -41,6 +46,9 @@ async function call(cfg: WhatsAppConfig, path: string, init: RequestInit = {}) {
 
 const postJson = (cfg: WhatsAppConfig, path: string, body: unknown) =>
   call(cfg, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+/** Meta's own explanation first: it says why a template was rejected, where the generic message does not. */
+const metaMessage = (json: any) => json?.error?.error_user_msg ?? json?.error?.message;
 
 async function uploadMedia(cfg: WhatsAppConfig, m: Extract<Outbound, { kind: 'media' }>): Promise<string> {
   const form = new FormData();
@@ -94,19 +102,15 @@ export async function toCloudPayload(cfg: WhatsAppConfig, m: Outbound) {
     case 'call_permission':
       return { ...base, type: 'interactive', interactive: { type: 'call_permission_request', body: { text: m.body }, action: { name: 'call_permission_request' } } };
     case 'template':
-      return {
-        ...base,
-        type: 'template',
-        template: {
-          name: m.name,
-          language: { code: m.language },
-          components: m.params.length ? [{ type: 'body', parameters: m.params.map((text) => ({ type: 'text', text })) }] : [],
-        },
-      };
+      return { ...base, type: 'template', template: { name: m.name, language: { code: m.language }, components: m.components } };
   }
 }
 
 export const whatsappCloud: ChannelAdapter = {
+  async uploadHeader(channel: Channel, file) {
+    const cfg = channelConfig<WhatsAppConfig>(channel);
+    return uploadMedia(cfg, { kind: 'media', to: '', body: '', filePath: file.path, mime: file.mime, fileName: file.name });
+  },
   async markRead(channel: Channel, externalId: string) {
     const cfg = channelConfig<WhatsAppConfig>(channel);
     await postJson(cfg, `${cfg.phoneNumberId}/messages`, { messaging_product: 'whatsapp', status: 'read', message_id: externalId });
@@ -259,15 +263,29 @@ export async function downloadMedia(cfg: WhatsAppConfig, mediaId: string, limit 
   return Buffer.concat(chunks);
 }
 
+/** Pages are followed only on graph.facebook.com (callUrl enforces it), and never more than this many, so a bad link can't loop forever. */
+const MAX_TEMPLATE_PAGES = 50;
+
 export async function fetchTemplates(cfg: WhatsAppConfig): Promise<any[]> {
-  return (await call(cfg, `${cfg.wabaId}/message_templates?limit=200&fields=name,status,category,language,components,id`)).data ?? [];
+  const all: any[] = [];
+  let url: string | undefined = graph(`${cfg.wabaId}/message_templates?limit=200&fields=name,status,category,language,components,id,quality_score`);
+  for (let page = 0; url && page < MAX_TEMPLATE_PAGES; page++) {
+    const res: any = await callUrl(cfg, url);
+    all.push(...(res.data ?? []));
+    url = res.paging?.next;
+  }
+  return all;
 }
 
-export async function submitTemplate(cfg: WhatsAppConfig, t: { name: string; language: string; category: string; header: string; body: string; footer: string; buttons: string[]; samples: string[] }) {
-  const components: unknown[] = [];
-  if (t.header) components.push({ type: 'HEADER', format: 'TEXT', text: t.header });
-  components.push({ type: 'BODY', text: t.body, ...(t.samples.length ? { example: { body_text: [t.samples] } } : {}) });
-  if (t.footer) components.push({ type: 'FOOTER', text: t.footer });
-  if (t.buttons.length) components.push({ type: 'BUTTONS', buttons: t.buttons.map((text) => ({ type: 'QUICK_REPLY', text })) });
-  return postJson(cfg, `${cfg.wabaId}/message_templates`, { name: t.name, language: t.language, category: t.category, components });
+/** Meta's resumable upload: open an upload session, send the bytes, get back the handle a template example needs. */
+export async function uploadSample(cfg: WhatsAppConfig, file: { path: string; mime: string; name: string }): Promise<string> {
+  if (!cfg.appId) throw new WhatsAppError('Add the Meta app id to this channel first');
+  const bytes = await readFile(file.path);
+  const q = new URLSearchParams({ file_length: String(bytes.length), file_type: file.mime, file_name: file.name });
+  const session = await call(cfg, `${cfg.appId}/uploads?${q}`, { method: 'POST' });
+  const done = await call(cfg, String(session.id), { method: 'POST', headers: { authorization: `OAuth ${cfg.accessToken}`, file_offset: '0' }, body: new Uint8Array(bytes) });
+  return done.h;
 }
+
+export const submitTemplate = (cfg: WhatsAppConfig, t: { name: string; language: string; category: string; components: unknown[]; named?: boolean }) =>
+  postJson(cfg, `${cfg.wabaId}/message_templates`, { name: t.name, language: t.language, category: t.category, ...(t.named ? { parameter_format: 'NAMED' } : {}), components: t.components });
