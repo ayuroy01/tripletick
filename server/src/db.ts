@@ -123,6 +123,8 @@ export const MIGRATIONS: string[] = [
    ALTER TABLE broadcast_recipients ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE broadcasts ADD COLUMN hold_until INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE messages ADD COLUMN error_code TEXT;`,
+  // While this is in the future, a person is handling the chat and bots and the AI stay out of it.
+  `ALTER TABLE conversations ADD COLUMN human_until INTEGER;`,
 ];
 
 let db: DatabaseSync | undefined;

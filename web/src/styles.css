@@ -286,3 +286,4 @@ pre.snippet { background: var(--surface2); padding: .7em; border-radius: calc(va
 .bubble:has(.reactions) { margin-bottom: .8em; }
 .contact-card { display: grid; padding: .3em 0; }
 .replying { display: flex; justify-content: space-between; align-items: center; border-left: 3px solid var(--accent); padding: .1em .5em; margin-bottom: .3em; }
+.bot-paused { display: flex; justify-content: space-between; align-items: center; gap: .5em; padding: .35em .8em; background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-bottom: 1px solid var(--border); font-size: .9em; }

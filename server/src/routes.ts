@@ -292,6 +292,18 @@ export function registerRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  // Hands the chat back to the bots and the AI.
+  app.post('/api/conversations/:id/release', { preHandler: anyone }, (req) => {
+    const id = seeConversation(req);
+    const c = get<{ assignee_id: number | null }>('SELECT assignee_id FROM conversations WHERE id = ?', id)!;
+    if (req.user.role === 'agent' && c.assignee_id && c.assignee_id !== req.user.id) fail(403, 'Only the person handling this chat can hand it back');
+    run('UPDATE conversations SET human_until = NULL WHERE id = ?', id);
+    if (c.assignee_id) assign(id, null, req.user);
+    else publish({ type: 'conversation', id });
+    audit(req.user, 'conversation.release', String(id));
+    return { ok: true };
+  });
+
   app.post('/api/conversations/:id/messages', { preHandler: anyone }, async (req) => {
     const id = seeConversation(req);
     const b = req.body as any;
@@ -339,7 +351,7 @@ export function registerRoutes(app: FastifyInstance) {
       assign(id, target, req.user);
     }
     if (b.status === 'resolved') {
-      run("UPDATE conversations SET status = 'resolved', resolved_at = ?, snooze_until = NULL WHERE id = ?", Date.now(), id);
+      run("UPDATE conversations SET status = 'resolved', resolved_at = ?, snooze_until = NULL, human_until = NULL WHERE id = ?", Date.now(), id);
       addSystemNote(id, `Resolved by ${req.user.name}`);
       awardResolve(req.user.id);
     } else if (b.status === 'open') {

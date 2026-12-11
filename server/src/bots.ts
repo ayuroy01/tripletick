@@ -18,8 +18,35 @@ function next(g: Graph, nodeId: string, handle?: string): BotNode | undefined {
   return edge ? g.nodes.find((n) => n.id === edge.target) : undefined;
 }
 
+/** Ends a run, unless something else (a person stepping in, an earlier failure) already did. */
 function finish(runId: number, status: 'done' | 'handoff' | 'failed') {
-  run('UPDATE bot_runs SET status = ?, ended_at = ?, wake_at = NULL WHERE id = ?', status, Date.now(), runId);
+  run("UPDATE bot_runs SET status = ?, ended_at = ?, wake_at = NULL WHERE id = ? AND status IN ('running', 'waiting', 'sleeping')", status, Date.now(), runId);
+}
+
+/** A person can end a run at any moment, including while the bot is waiting on a slow AI answer. */
+const alive = (runId: number) => get<{ status: string }>('SELECT status FROM bot_runs WHERE id = ?', runId)?.status === 'running';
+const park = (runId: number, status: 'waiting' | 'sleeping', extra = '', ...params: (string | number)[]) =>
+  run(`UPDATE bot_runs SET status = '${status}'${extra} WHERE id = ? AND status = 'running'`, ...params, runId);
+
+/**
+ * Sends a bot message and treats a failed one as an error, so the flow doesn't wait for an answer to
+ * something the customer never saw. The chat goes to a person, who gets a fresh SLA clock.
+ */
+async function sendOrThrow(runId: number, conversationId: number, draft: Parameters<typeof send>[1], via: 'bot' | 'ai') {
+  let problem: string | null = null;
+  try {
+    const id = await send(conversationId, draft, { via });
+    const m = get<{ status: string; error: string | null }>('SELECT status, error FROM messages WHERE id = ?', id);
+    if (m?.status === 'failed') problem = m.error ?? 'unknown error';
+  } catch (e) {
+    problem = (e as Error).message;
+  }
+  if (problem === null) return;
+  finish(runId, 'failed'); // first, so handing the chat over below can't relabel it
+  const agent = pickAgent();
+  if (agent) assign(conversationId, agent);
+  restartSla(conversationId);
+  throw new Error(`A message could not be sent: ${problem}`);
 }
 
 const history = (conversationId: number) =>
@@ -57,6 +84,7 @@ function evaluate(data: Record<string, any>, contact: any, lastText: string): bo
 async function walk(runId: number, g: Graph, start: BotNode | undefined, conversationId: number, lastText: string) {
   let node = start;
   for (let steps = 0; node; steps++) {
+    if (!alive(runId)) return; // a person took over
     if (steps >= MAX_STEPS) {
       log(runId, node.id, 'error', 'Step limit reached. The flow may contain a loop.');
       finish(runId, 'failed');
@@ -71,22 +99,22 @@ async function walk(runId: number, g: Graph, start: BotNode | undefined, convers
         node = next(g, node.id);
         break;
       case 'message':
-        await send(conversationId, { kind: 'text', body: fill(d.text, contact) }, { via: 'bot' });
+        await sendOrThrow(runId, conversationId, { kind: 'text', body: fill(d.text, contact) }, 'bot');
         node = next(g, node.id);
         break;
       case 'buttons': {
         const options = (d.options as string[] ?? []).filter(Boolean).slice(0, 3);
-        await send(conversationId, { kind: 'buttons', body: fill(d.text, contact), options }, { via: 'bot' });
-        run("UPDATE bot_runs SET status = 'waiting' WHERE id = ?", runId);
+        await sendOrThrow(runId, conversationId, { kind: 'buttons', body: fill(d.text, contact), options }, 'bot');
+        park(runId, 'waiting');
         return;
       }
       case 'form':
-        await send(conversationId, { kind: 'form', formId: Number(d.formId) }, { via: 'bot' });
-        run("UPDATE bot_runs SET status = 'waiting' WHERE id = ?", runId);
+        await sendOrThrow(runId, conversationId, { kind: 'form', formId: Number(d.formId) }, 'bot');
+        park(runId, 'waiting');
         return;
       case 'question':
-        await send(conversationId, { kind: 'text', body: fill(d.text, contact) }, { via: 'bot' });
-        run("UPDATE bot_runs SET status = 'waiting' WHERE id = ?", runId);
+        await sendOrThrow(runId, conversationId, { kind: 'text', body: fill(d.text, contact) }, 'bot');
+        park(runId, 'waiting');
         return;
       case 'condition':
         node = next(g, node.id, evaluate(d, contact, lastText) ? 'true' : 'false');
@@ -108,13 +136,14 @@ async function walk(runId: number, g: Graph, start: BotNode | undefined, convers
         const seconds = Math.max(1, Number(d.seconds) || 60);
         const after = next(g, node.id);
         if (!after) { finish(runId, 'done'); return; }
-        run("UPDATE bot_runs SET status = 'sleeping', node_id = ?, wake_at = ? WHERE id = ?", after.id, Date.now() + seconds * 1000, runId);
+        park(runId, 'sleeping', ', node_id = ?, wake_at = ?', after.id, Date.now() + seconds * 1000);
         return;
       }
       case 'ai': {
         const answer = await answerFromKnowledge(history(conversationId), lastText);
+        if (!alive(runId)) return; // a person took over while the AI was thinking
         if (answer) {
-          await send(conversationId, { kind: 'text', body: answer }, { via: 'ai' });
+          await sendOrThrow(runId, conversationId, { kind: 'text', body: answer }, 'ai');
           node = next(g, node.id, 'answered');
         } else {
           log(runId, node.id, 'ai_unsure');
@@ -124,7 +153,8 @@ async function walk(runId: number, g: Graph, start: BotNode | undefined, convers
       }
       case 'handoff': {
         const agent = d.userId ? Number(d.userId) : pickAgent();
-        if (d.text) await send(conversationId, { kind: 'text', body: fill(d.text, contact) }, { via: 'bot' });
+        if (d.text) await sendOrThrow(runId, conversationId, { kind: 'text', body: fill(d.text, contact) }, 'bot');
+        if (!alive(runId)) return;
         if (agent) assign(conversationId, agent);
         restartSla(conversationId);
         finish(runId, 'handoff');
@@ -189,14 +219,18 @@ export function matches(t: Trigger, text: string, isNew: boolean, withinHours: b
   return false;
 }
 
+const humanHasChat = (conversationId: number) => {
+  const c = get<{ assignee_id: number | null; human_until: number | null }>('SELECT assignee_id, human_until FROM conversations WHERE id = ?', conversationId);
+  return !!c && (!!c.assignee_id || (c.human_until ?? 0) > Date.now());
+};
+
 /** Decides who handles an inbound message: a waiting bot, a new bot, the AI agent, or a human. */
 export async function onInbound(conversationId: number, text: string, isNew: boolean) {
   const waiting = get<any>("SELECT * FROM bot_runs WHERE conversation_id = ? AND status = 'waiting' ORDER BY id DESC LIMIT 1", conversationId);
   // A voice note, sticker or photo has no words to answer a question with, so a waiting question keeps waiting.
   if (waiting) return text.trim() ? resume(waiting, text) : undefined;
 
-  const conv = get<{ assignee_id: number | null }>('SELECT assignee_id FROM conversations WHERE id = ?', conversationId)!;
-  if (conv.assignee_id) return; // a human owns this chat, so automation stays out of it
+  if (humanHasChat(conversationId)) return; // a person owns this chat or wrote in it recently, so automation stays out
 
   const hours = isWithinWorkingHours();
   for (const b of all<{ id: number; trigger: string }>('SELECT id, trigger FROM bots WHERE enabled = 1 ORDER BY id')) {
@@ -207,6 +241,7 @@ export async function onInbound(conversationId: number, text: string, isNew: boo
   if (!hours && isNew) await send(conversationId, { kind: 'text', body: s.working_hours.away_message }, { via: 'system' });
   if (s.ai_agent_enabled && hours && text.trim()) {
     const answer = await answerFromKnowledge(history(conversationId), text);
+    if (humanHasChat(conversationId)) return; // someone stepped in while the AI was thinking
     if (answer) {
       await send(conversationId, { kind: 'text', body: answer }, { via: 'ai' });
       return;
