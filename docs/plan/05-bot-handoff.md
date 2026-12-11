@@ -4,7 +4,7 @@
 
 ## Build
 
-1. Migration: `conversations.human_until INTEGER`. An agent or API-key send sets it to now + 12 hours (constant `HUMAN_HOLD_MS`). Resolving the chat clears it.
+1. Migration: `conversations.human_until INTEGER`. A send with `opts.userId` set (an agent, or a person's API key) sets it to now + 12 hours (constant `HUMAN_HOLD_MS`). Shopify's order messages use `via: 'api'` with no user, so they must not pause the bot. Resolving the chat clears it.
 2. `send()` with `via: 'agent'` and no assignee: assign the chat to that person through `assign()`. API sends don't assign.
 3. `onInbound`: return early if `assignee_id` is set **or** `human_until > now`, before starting any bot, AI reply, away message or auto-assign. Check the waiting bot first, as now; `stopBots` has already ended it if a person stepped in.
 4. `stopBots` also ends `running` runs. In `walk()`, re-read the run's status before each node **and after each await** (AI answers take seconds). Stop quietly if it isn't `running`.
@@ -14,4 +14,4 @@
 
 ## Tests
 
-Agent replies in an unassigned chat, customer writes again: no bot or AI answer, chat assigned to the agent. Agent replies while the AI is thinking: AI answer dropped. Failed bot send: run `failed`, chat assigned, nothing waiting. Release: bots answer again. Resolve, then a new message: bots answer again. API-key send: held, not assigned.
+Agent replies in an unassigned chat, customer writes again: no bot or AI answer, chat assigned to the agent. Agent replies while the AI is thinking: AI answer dropped. Failed bot send: run `failed`, chat assigned, nothing waiting. Release: bots answer again. Resolve, then a new message: bots answer again. API-key send: held, not assigned. Shopify order message: not held.
