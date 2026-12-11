@@ -104,6 +104,16 @@ export function Simulator() {
     }
   };
 
+  const sendExtra = async (extra: object) => {
+    try {
+      await api.post('/simulator/inbound', { channelId: channel, ...who, name, ...extra });
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+  const lastBusiness = [...(thread ?? [])].reverse().find((m) => m.direction === 'out');
+
   const submitForm = async (form: Record<string, string>) => {
     try {
       await api.post('/simulator/inbound', { channelId: channel, ...who, name, form });
@@ -123,6 +133,12 @@ export function Simulator() {
           <label>Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
           <label>Phone<input value={from} onChange={(e) => setFrom(e.target.value)} /></label>
           <label className="row"><input type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} /> Hide my number (username only)</label>
+          <h3>Send something else</h3>
+          <div className="chips">
+            <button className="chip" onClick={() => sendExtra({ voice: true })}>🎤 Voice note</button>
+            <button className="chip" onClick={() => sendExtra({ location: { lat: 12.9716, lng: 77.5946, name: 'Our shop' } })}>📍 Location</button>
+            <button className="chip" disabled={!lastBusiness} onClick={() => lastBusiness && sendExtra({ reactionTo: lastBusiness.id, emoji: '👍' })}>👍 React to last reply</button>
+          </div>
           <h3>Try saying</h3>
           <div className="chips">
             {['menu', 'How long does shipping take?', 'This is terrible, I want a refund', 'STOP', 'START'].map((s) => <button key={s} className="chip" onClick={() => say(s)}>{s}</button>)}
@@ -143,7 +159,7 @@ export function Simulator() {
           <div className="messages" ref={scroller}>
             {thread?.map((m) => (
               <div key={m.id} className={`bubble ${m.direction === 'in' ? 'out' : 'in'}`}>
-                <div className="body"><Rich text={m.body} /></div>
+                <div className="body"><Rich text={m.body || (m.payload.voice ? '🎤 Voice message' : m.payload.mediaFile ? `📎 ${m.payload.fileName ?? 'File'}` : '')} /></div>
                 {m.payload.form && <SimForm form={m.payload.form} onSubmit={(answers) => submitForm(answers)} />}
                 {[...(m.payload.options ?? []), ...(m.payload.buttons ?? [])].length > 0 && (
                   <div className="opts">{[...(m.payload.options ?? []), ...(m.payload.buttons ?? [])].map((o: string) => <button key={o} className="opt" onClick={() => say(o)}>{o}</button>)}</div>

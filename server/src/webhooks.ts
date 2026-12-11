@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { channelConfig, type Channel } from './channels/index.ts';
-import { downloadMedia, parseWebhook, verifySignature, type ParsedInbound, type WhatsAppConfig } from './channels/whatsapp.ts';
+import { downloadMedia, MediaTooLarge, parseWebhook, verifySignature, type ParsedInbound, type WhatsAppConfig } from './channels/whatsapp.ts';
 import { onCallEvent, onCallStatus } from './calls.ts';
 import { all, get, insert, run, tx } from './db.ts';
-import { MEDIA_TYPES, saveMedia } from './media.ts';
-import { applyStatus, receiveInbound, resolveContact } from './messaging.ts';
+import { baseMime, inboundExt, saveMedia } from './media.ts';
+import { applyStatus, receiveInbound, receiveReaction, resolveContact } from './messaging.ts';
 
 const MAX_ATTEMPTS = 5;
 const MAX_SENDERS = 8;
@@ -73,7 +73,7 @@ function retryStatus(externalId: string, status: string, error?: string) {
 
 interface Row { id: number; channel_id: number; sender: string; data: string; attempts: number }
 
-async function processRow(r: Row) {
+async function processRow(r: Row, final: boolean) {
   const m = JSON.parse(r.data) as ParsedInbound;
   const channel = get<Channel>('SELECT * FROM channels WHERE id = ?', r.channel_id);
   if (!channel?.enabled) return; // switched off since it arrived
@@ -85,21 +85,36 @@ async function processRow(r: Row) {
     }
     return;
   }
-  const payload: Record<string, unknown> = {};
-  if (m.mediaId) {
-    const ext = MEDIA_TYPES[(m.mime ?? '').split(';')[0]];
-    if (ext) {
-      const buf = await downloadMedia(cfg(channel), m.mediaId).catch(() => null);
-      if (buf) Object.assign(payload, { mediaFile: saveMedia(buf, ext), mime: m.mime, fileName: m.fileName ?? 'attachment' });
+  if (m.reaction) {
+    receiveReaction(channel.id, m.reaction.targetId, m.reaction.emoji);
+    return;
+  }
+  let payload: unknown = {};
+  let body = m.body;
+  let kind = m.kind;
+  if (m.location) payload = m.location;
+  else if (m.contacts) payload = m.contacts;
+  else if (m.mediaId) {
+    try {
+      const buf = await downloadMedia(cfg(channel), m.mediaId);
+      const ext = inboundExt(buf, m.mime);
+      payload = {
+        mediaFile: saveMedia(buf, ext, { mime: baseMime(m.mime), name: m.fileName }), mime: baseMime(m.mime), fileName: m.fileName ?? 'attachment',
+        mediaType: m.mediaType, ...(m.voice ? { voice: true } : {}),
+      };
+    } catch (e) {
+      if (e instanceof MediaTooLarge) { kind = 'text'; body = '[file is too large to download]'; payload = {}; }
+      else if (final) { kind = 'text'; body = '[media could not be downloaded]'; payload = {}; } // out of retries: keep the message rather than lose it
+      else throw e;
     }
   }
-  await receiveInbound({ channelId: channel.id, from: m.from, bsuid: m.bsuid, username: m.username, name: m.name, body: m.body, kind: m.kind, payload, externalId: m.externalId, referral: m.referral, form: m.form });
+  await receiveInbound({ channelId: channel.id, from: m.from, bsuid: m.bsuid, username: m.username, name: m.name, body, kind, payload, externalId: m.externalId, referral: m.referral, form: m.form, replyTo: m.replyTo });
 }
 
 async function runRow(r: Row) {
   run("UPDATE webhook_events SET state = 'running' WHERE id = ?", r.id);
   try {
-    await processRow(r);
+    await processRow(r, r.attempts + 1 >= MAX_ATTEMPTS);
     run('DELETE FROM webhook_events WHERE id = ?', r.id);
   } catch (e) {
     const attempts = r.attempts + 1;

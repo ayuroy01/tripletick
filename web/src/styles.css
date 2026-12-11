@@ -272,3 +272,17 @@ pre.snippet { background: var(--surface2); padding: .7em; border-radius: calc(va
   .page { padding: 1em 16px; }
   .flow-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Reply, react, quotes and files in the thread */
+.bubble { position: relative; }
+.bubble audio, .bubble video { display: block; max-width: 100%; margin-bottom: .3em; }
+.bubble-actions { position: absolute; top: -.9em; right: .4em; display: none; gap: .1em; background: var(--surface); border: 1px solid var(--border); border-radius: 99px; padding: 0 .2em; }
+.bubble:hover .bubble-actions, .bubble:focus-within .bubble-actions { display: inline-flex; }
+@media (hover: none) { .bubble-actions { display: inline-flex; position: static; background: none; border: 0; padding: 0; justify-content: flex-end; opacity: .6; } }
+.react-pick { display: inline-flex; position: absolute; top: 100%; right: 0; z-index: 5; background: var(--surface); border: 1px solid var(--border); border-radius: 99px; box-shadow: var(--shadow); padding: .1em .3em; }
+.react-pick button { all: unset; cursor: pointer; padding: .1em .25em; font-size: 1.2em; }
+.quote { border-left: 3px solid var(--accent); padding: .1em .5em; margin-bottom: .3em; opacity: .75; background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 4px; }
+.reactions { position: absolute; bottom: -.8em; left: .5em; background: var(--surface); border: 1px solid var(--border); border-radius: 99px; padding: 0 .35em; font-size: .85em; }
+.bubble:has(.reactions) { margin-bottom: .8em; }
+.contact-card { display: grid; padding: .3em 0; }
+.replying { display: flex; justify-content: space-between; align-items: center; border-left: 3px solid var(--accent); padding: .1em .5em; margin-bottom: .3em; }

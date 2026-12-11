@@ -138,7 +138,42 @@ export function ensureConversation(contactId: number, channelId: number): number
   return c?.id ?? insert('INSERT INTO conversations(contact_id, channel_id, created_at) VALUES(?, ?, ?)', contactId, channelId, Date.now());
 }
 
-const preview = (kind: string, body: string) => (body || (kind === 'media' ? 'Attachment' : '')).slice(0, 120);
+/** The one-line summary shown in the chat list. Files without a caption get a label for what they are. */
+export function preview(kind: string, body: string, payload: any = {}) {
+  if (body) return body.slice(0, 120);
+  if (kind !== 'media') return '';
+  const mime = String(payload?.mime ?? '');
+  const type = payload?.mediaType ?? (mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : mime.startsWith('image/') ? 'image' : 'document');
+  if (type === 'audio') return payload?.voice ? '🎤 Voice message' : '🎵 Audio';
+  if (type === 'video') return '🎬 Video';
+  if (type === 'sticker') return 'Sticker';
+  if (type === 'document') return `📎 ${payload?.fileName ?? 'Document'}`.slice(0, 120);
+  return 'Attachment';
+}
+
+const quote = (m: { body: string; kind: string; payload: string }) => preview(m.kind, m.body, parse(m.payload, {})).slice(0, 80);
+
+/** A customer's reaction decorates a message. It is not a message, so nothing else about the chat changes. */
+export function receiveReaction(channelId: number, targetExternalId: string, emoji: string): boolean {
+  const t = get<{ id: number; conversation_id: number; payload: string }>(
+    'SELECT m.id, m.conversation_id, m.payload FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.external_id = ? AND c.channel_id = ?', targetExternalId, channelId,
+  );
+  if (!t) return false;
+  setReaction(t.id, t.payload, 'customer', emoji);
+  // A reaction is a customer action, so it keeps the 24-hour window open.
+  run('UPDATE conversations SET last_inbound_at = ? WHERE id = ?', Date.now(), t.conversation_id);
+  publish({ type: 'message', conversationId: t.conversation_id, id: t.id });
+  publish({ type: 'conversation', id: t.conversation_id });
+  return true;
+}
+
+function setReaction(messageId: number, payloadJson: string, who: 'customer' | 'agent', emoji: string) {
+  const p = parse<Record<string, any>>(payloadJson, {});
+  const reactions = { ...(p.reactions ?? {}) };
+  if (emoji) reactions[who] = emoji; else delete reactions[who];
+  if (Object.keys(reactions).length) p.reactions = reactions; else delete p.reactions;
+  run('UPDATE messages SET payload = ? WHERE id = ?', JSON.stringify(p), messageId);
+}
 
 export function addSystemNote(conversationId: number, body: string) {
   const id = insert(
@@ -204,8 +239,8 @@ const OPT_OUT = /^\s*(stop|unsubscribe|opt[ -]?out)\s*[.!]*\s*$/i;
 const OPT_IN = /^\s*(start|subscribe|opt[ -]?in)\s*[.!]*\s*$/i;
 
 export interface Inbound {
-  channelId: number; from: string; bsuid?: string; username?: string; name?: string; body: string; kind?: 'text' | 'media';
-  payload?: Record<string, unknown>; externalId?: string; referral?: { source: string; headline: string; clickId?: string };
+  channelId: number; from: string; bsuid?: string; username?: string; name?: string; body: string; kind?: 'text' | 'media' | 'location' | 'contacts';
+  payload?: unknown; replyTo?: string; externalId?: string; referral?: { source: string; headline: string; clickId?: string };
   form?: Record<string, unknown>;
 }
 
@@ -232,9 +267,15 @@ export async function receiveInbound(m: Inbound): Promise<{ conversationId: numb
   const isNew = !before.last_inbound_at || before.status === 'resolved';
   const kind = m.kind ?? 'text';
   const answers = m.form ? cleanAnswers(m.form) : undefined;
+  if (m.replyTo) {
+    const q = get<{ id: number; body: string; kind: string; payload: string }>(
+      'SELECT id, body, kind, payload FROM messages WHERE external_id = ? AND conversation_id = ?', m.replyTo, conversationId,
+    );
+    if (q) m.payload = { ...(m.payload as object), replyTo: { id: q.id, preview: quote(q) } };
+  }
   if (answers) {
     m.body = `📋 Form submitted\n${Object.entries(answers).map(([k, v]) => `${k.replaceAll('_', ' ')}: ${v}`).join('\n')}`;
-    m.payload = { ...m.payload, answers };
+    m.payload = { ...(m.payload as object), answers };
   }
   // The unique index is the real guard against a retried webhook: nothing below runs twice.
   const inserted = run(
@@ -264,7 +305,7 @@ export async function receiveInbound(m: Inbound): Promise<{ conversationId: numb
        sla_due_at = CASE WHEN ? THEN ? ELSE sla_due_at END,
        sla_breached = CASE WHEN ? THEN 0 ELSE sla_breached END,
        resolved_at = NULL WHERE id = ?`,
-    now, now, preview(kind, m.body), detectMood(m.body),
+    now, now, preview(kind, m.body, m.payload), detectMood(m.body),
     isNew ? 1 : 0, now, isNew ? 1 : 0, isNew ? 1 : 0, now + s.sla_minutes * 60e3, isNew ? 1 : 0, conversationId,
   );
   if (m.referral) {
@@ -289,7 +330,8 @@ export async function receiveInbound(m: Inbound): Promise<{ conversationId: numb
     return { conversationId, messageId };
   }
 
-  await inboundHook(conversationId, m.body, isNew);
+  // A location or shared contact has no words for a bot or the AI to read.
+  await inboundHook(conversationId, kind === 'location' || kind === 'contacts' ? '' : m.body, isNew);
   return { conversationId, messageId };
 }
 
@@ -301,7 +343,7 @@ export type Draft =
   | { kind: 'form'; formId: number }
   | { kind: 'call_permission'; body: string };
 
-interface SendOpts { userId?: number; via?: 'agent' | 'bot' | 'ai' | 'broadcast' | 'system' | 'api' }
+interface SendOpts { userId?: number; via?: 'agent' | 'bot' | 'ai' | 'broadcast' | 'system' | 'api'; /** id of a message in this chat to quote */ replyTo?: number }
 
 export function renderTemplate(t: { body: string; variables: string }, contact: { name: string; phone: string; email: string; fields: string }) {
   const vars = parse<string[]>(t.variables, []);
@@ -381,6 +423,15 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
     outbound = { kind: 'text', to, body };
   }
 
+  if (opts.replyTo) {
+    const q = get<{ body: string; kind: string; payload: string; external_id: string | null }>(
+      'SELECT body, kind, payload, external_id FROM messages WHERE id = ? AND conversation_id = ?', opts.replyTo, conversationId,
+    );
+    if (!q) throw new SendBlocked('bad_reply', 'That message is not in this chat');
+    payload = { ...payload, replyTo: { id: opts.replyTo, preview: quote(q) } };
+    if (q.external_id) outbound.replyTo = q.external_id;
+  }
+
   const now = Date.now();
   const id = insert(
     "INSERT INTO messages(conversation_id, direction, kind, body, payload, status, user_id, via, created_at) VALUES(?, 'out', ?, ?, ?, 'queued', ?, ?, ?)",
@@ -402,13 +453,41 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
   run(
     `UPDATE conversations SET last_outbound_at = ?, last_message_at = ?, last_preview = ?, unread = CASE WHEN ? THEN 0 ELSE unread END,
        first_response_at = CASE WHEN ? THEN ? ELSE first_response_at END, sla_due_at = CASE WHEN ? THEN NULL ELSE sla_due_at END WHERE id = ?`,
-    now, now, preview(kind, body), via === 'agent' ? 1 : 0, firstReply ? 1 : 0, now, firstReply ? 1 : 0, conversationId,
+    now, now, preview(kind, body, payload), via === 'agent' ? 1 : 0, firstReply ? 1 : 0, now, firstReply ? 1 : 0, conversationId,
   );
   if (via === 'agent' && opts.userId) awardReply(opts.userId, firstReply ? now - c.first_inbound_at : null);
   publish({ type: 'message', conversationId, id });
   publish({ type: 'conversation', id: conversationId });
   emitWebhook('message.sent', { conversationId, messageId: id, to, body, via });
   return id;
+}
+
+/**
+ * An agent reacts to a message. It follows the same rules as send(): the channel must be on and the
+ * 24-hour window open. It adds an emoji to the message and creates no message of its own.
+ */
+export async function sendReaction(messageId: number, emoji: string): Promise<void> {
+  const t = get<any>(
+    `SELECT m.id, m.external_id, m.payload, m.conversation_id, c.channel_id, c.last_inbound_at, k.phone
+     FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN contacts k ON k.id = c.contact_id WHERE m.id = ? AND m.direction IN ('in', 'out')`, messageId,
+  );
+  if (!t) throw new SendBlocked('not_found', 'Message not found');
+  const channel = getChannel(t.channel_id);
+  if (!channel?.enabled) throw new SendBlocked('channel_disabled', 'This channel is disabled');
+  if (!windowOpen(t)) throw new SendBlocked('window_closed', 'The 24-hour window is closed, so you can only send a template.');
+  if (channel.type !== 'simulator' && !t.external_id) throw new SendBlocked('not_reactable', 'WhatsApp does not know this message yet.');
+  if (channel.type === 'whatsapp_cloud') await adapterFor(channel.type).send(channel, { kind: 'reaction', to: t.phone, targetExternalId: t.external_id, emoji });
+  setReaction(t.id, t.payload, 'agent', emoji);
+  publish({ type: 'message', conversationId: t.conversation_id, id: t.id });
+}
+
+/** Opening a chat marks the customer's latest message as read on their phone. A failure here never matters. */
+export function markInboundRead(conversationId: number) {
+  const m = get<{ external_id: string; channel_id: number }>(
+    "SELECT m.external_id, c.channel_id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.conversation_id = ? AND m.direction = 'in' AND m.external_id IS NOT NULL ORDER BY m.id DESC LIMIT 1", conversationId,
+  );
+  const channel = m && getChannel(m.channel_id);
+  if (m && channel?.enabled) void adapterFor(channel.type).markRead?.(channel, m.external_id).catch(() => {});
 }
 
 /** Applies a delivery receipt. Receipts can arrive out of order, so status only ever moves forward. */

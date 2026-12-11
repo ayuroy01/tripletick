@@ -192,7 +192,8 @@ export function matches(t: Trigger, text: string, isNew: boolean, withinHours: b
 /** Decides who handles an inbound message: a waiting bot, a new bot, the AI agent, or a human. */
 export async function onInbound(conversationId: number, text: string, isNew: boolean) {
   const waiting = get<any>("SELECT * FROM bot_runs WHERE conversation_id = ? AND status = 'waiting' ORDER BY id DESC LIMIT 1", conversationId);
-  if (waiting) return resume(waiting, text);
+  // A voice note, sticker or photo has no words to answer a question with, so a waiting question keeps waiting.
+  if (waiting) return text.trim() ? resume(waiting, text) : undefined;
 
   const conv = get<{ assignee_id: number | null }>('SELECT assignee_id FROM conversations WHERE id = ?', conversationId)!;
   if (conv.assignee_id) return; // a human owns this chat, so automation stays out of it
@@ -204,7 +205,7 @@ export async function onInbound(conversationId: number, text: string, isNew: boo
 
   const s = getSettings();
   if (!hours && isNew) await send(conversationId, { kind: 'text', body: s.working_hours.away_message }, { via: 'system' });
-  if (s.ai_agent_enabled && hours) {
+  if (s.ai_agent_enabled && hours && text.trim()) {
     const answer = await answerFromKnowledge(history(conversationId), text);
     if (answer) {
       await send(conversationId, { kind: 'text', body: answer }, { via: 'ai' });

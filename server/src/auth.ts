@@ -72,6 +72,7 @@ const SCOPE_RULES: [string, RegExp, Scope][] = [
   ['GET', /^\/api\/(conversations|channels|templates|quick-replies|events)(\/|$)/, 'conversations:read'],
   ['POST', /^\/api\/conversations\/:id\/(messages|notes|form|read)$/, 'messages:send'],
   ['PATCH', /^\/api\/conversations\/:id$/, 'messages:send'],
+  ['POST', /^\/api\/messages\/:id\/reaction$/, 'messages:send'],
   ['GET', /^\/api\/contacts$/, 'contacts:read'],
   ['POST', /^\/api\/contacts(\/:id\/conversation)?$/, 'contacts:write'],
   ['PATCH', /^\/api\/contacts\/:id$/, 'contacts:write'],
