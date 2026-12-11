@@ -193,9 +193,9 @@ describe('calls', () => {
     const wa = addWa();
     const r = await receiveInbound({ channelId: wa, from: '+15550777', body: 'hi' });
     const id = insert("INSERT INTO calls(conversation_id, direction, created_at) VALUES(?, 'out', ?)", r!.conversationId, Date.now());
-    const sky = await login('sky@tripletick.local');
-    assert.equal((await api(sky, 'POST', `/api/simulator/calls/${id}/hangup`)).statusCode, 404);
-    assert.equal((await api(sky, 'GET', `/api/simulator/calls?channelId=${wa}&from=%2B15550777`)).statusCode, 400);
+    const admin = await login('demo@tripletick.local');
+    assert.equal((await api(admin, 'POST', `/api/simulator/calls/${id}/hangup`)).statusCode, 404);
+    assert.equal((await api(admin, 'GET', `/api/simulator/calls?channelId=${wa}&from=%2B15550777`)).statusCode, 400);
   });
 
   it('builds call lists from consenting contacts and skips later opt-outs', async () => {

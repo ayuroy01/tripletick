@@ -3,7 +3,7 @@ import { api, onLive } from './api';
 import { sensitiveUsed } from './sensitive';
 import type { Prefs } from './themes';
 
-export interface Me { id: number; name: string; email: string; role: 'admin' | 'manager' | 'agent'; xp: number; streak: number; workspace: string; funMode: boolean; aiMode: string; prefs: Partial<Prefs> }
+export interface Me { id: number; name: string; email: string; role: 'admin' | 'manager' | 'agent'; xp: number; streak: number; workspace: string; funMode: boolean; aiMode: string; demo?: boolean; prefs: Partial<Prefs> }
 
 export const AppContext = createContext<{
   me: Me; prefs: Prefs; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, kind?: 'ok' | 'error') => void; signOut: () => void;

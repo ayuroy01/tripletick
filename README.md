@@ -143,7 +143,18 @@ These can't be switched off, because they keep your number from being banned and
 docker compose up -d --build
 ```
 
-Put it behind a reverse proxy that handles HTTPS. Database changes run automatically at startup, so upgrading is a rebuild. Back up `/data` first, because a database can't be opened by an older version after it's been upgraded. Never set `TT_DEMO` in production. See `.env.example` for all the options.
+On first start there are no users, so Triple Tick prints a **setup code** in the server log (`docker compose logs tripletick`). The setup screen asks for it, so a stranger who finds your server first can't claim it. Set `TT_SETUP_CODE` to choose your own.
+
+The compose file publishes the port on `127.0.0.1` only. For HTTPS, uncomment the Caddy service, set `TT_PUBLIC_URL` and `TT_TRUST_PROXY=1` (so each visitor keeps their own address for login limits). Without `TT_TRUST_PROXY`, everyone behind a proxy shares one address. `GET /health/live` and `/health/ready` are for monitors; the container has a health check built in. On `docker stop`, Triple Tick finishes in-flight work and closes the database before exiting.
+
+Database changes run automatically at startup, so upgrading is a rebuild. Back up first, because a database can't be opened by an older version after it's been upgraded:
+
+```bash
+npm run backup -- /path/to/folder     # safe while running: database plus media
+npm run restore -- /path/to/folder    # into an empty data folder only
+```
+
+Backups never include the encryption key. Keep `TT_SECRET_KEY` (or `secret.key`) somewhere separate. Changing the key after first start makes saved WhatsApp tokens and signing secrets unreadable, so you would re-enter them. The app sends a Content-Security-Policy; to let another site (a CRM) frame the inbox, set `TT_EMBED_ORIGINS`. Never set `TT_DEMO` in production. See `.env.example` for all the options.
 
 Access tokens and signing secrets are encrypted with AES-256-GCM. Set `TT_SECRET_KEY`, or Triple Tick creates `secret.key` in the data folder. Back up your data, but keep the key apart from your database backups: anyone with both can read your tokens, and if you lose the key you'll need to re-enter them. Customer messages and contacts aren't encrypted by the app, so use disk encryption too.
 

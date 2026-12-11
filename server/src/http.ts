@@ -42,3 +42,5 @@ export const need = (...roles: Role[]) => async (req: FastifyRequest) => {
 export const anyone = need();
 export const leads = need('admin', 'manager');
 export const admins = need('admin');
+/** The pretend phone can plant messages in any simulator chat, so outside demo mode only team leads may use it. */
+export const simulatorGuard = config.demo ? anyone : leads;

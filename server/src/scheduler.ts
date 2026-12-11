@@ -7,6 +7,10 @@ import { publish, emitWebhook } from './events.ts';
 import { addSystemNote } from './messaging.ts';
 import { drainWebhooks, pruneWebhooks } from './webhooks.ts';
 
+let lastTickAt = Date.now();
+export const noteTick = (at = Date.now()) => { lastTickAt = at; };
+export const lastTick = () => lastTickAt;
+
 /** One failing job must never stop the others, so every job and every row is guarded. */
 async function safely(name: string, fn: () => unknown) {
   try {
@@ -42,6 +46,7 @@ export async function tickCore(now = Date.now()) {
   await safely('webhooks', () => { void drainWebhooks(); pruneWebhooks(now); });
   await safely('calls', () => expireRinging(now));
   await safely('bots', () => wakeSleepingBots());
+  noteTick();
 }
 
 /** Runs every job once, in order, and waits for all of them. */

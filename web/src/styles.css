@@ -287,4 +287,5 @@ pre.snippet { background: var(--surface2); padding: .7em; border-radius: calc(va
 .contact-card { display: grid; padding: .3em 0; }
 .replying { display: flex; justify-content: space-between; align-items: center; border-left: 3px solid var(--accent); padding: .1em .5em; margin-bottom: .3em; }
 .bot-paused { display: flex; justify-content: space-between; align-items: center; gap: .5em; padding: .35em .8em; background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-bottom: 1px solid var(--border); font-size: .9em; }
+.check { display: flex; gap: .5rem; align-items: center; font-size: .9em; }
 .warn { color: var(--danger, #b45309); background: color-mix(in srgb, currentColor 10%, transparent); padding: .4em .6em; border-radius: calc(var(--radius) * .5); }
