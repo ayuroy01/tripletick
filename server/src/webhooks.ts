@@ -35,6 +35,7 @@ export function registerWebhookRoutes(app: FastifyInstance) {
     if (!candidates.length || !candidates.every((c) => verifySignature(raw, req.headers['x-hub-signature-256'], cfg(c).appSecret))) {
       return reply.status(401).send({ error: 'Bad signature' });
     }
+    run(`UPDATE channels SET last_webhook_at = ? WHERE id IN (${candidates.map(() => '?').join(', ')})`, Date.now(), ...candidates.map((c) => c.id));
     const { messages, statuses, calls, callStatuses, templates } = parseWebhook(req.body);
     const live = candidates.filter((c) => c.enabled);
     const byPhone = (phoneNumberId: string) => live.find((c) => cfg(c).phoneNumberId === phoneNumberId);

@@ -69,7 +69,8 @@ export function userFromApiKey(key: string): User | undefined {
 
 /** Which scope an API key needs for a route. Anything not listed needs admin. */
 const SCOPE_RULES: [string, RegExp, Scope][] = [
-  ['GET', /^\/api\/(conversations|channels|templates|quick-replies|events)(\/|$)/, 'conversations:read'],
+  ['GET', /^\/api\/(conversations|templates|quick-replies|events)(\/|$)/, 'conversations:read'],
+  ['GET', /^\/api\/channels$/, 'conversations:read'], // the list only. Anything under a channel needs admin.
   ['POST', /^\/api\/conversations\/:id\/(messages|notes|form|read)$/, 'messages:send'],
   ['PATCH', /^\/api\/conversations\/:id$/, 'messages:send'],
   ['POST', /^\/api\/messages\/:id\/reaction$/, 'messages:send'],

@@ -300,3 +300,16 @@ pre.snippet { background: var(--surface2); padding: .7em; border-radius: calc(va
 .map-row .row { flex-wrap: wrap; }
 .tpl-samples { display: grid; gap: .4rem; }
 .tpl-samples .bubble { align-self: stretch; max-width: none; }
+.wizard { display: grid; gap: .6rem; }
+.step { border: var(--border-width) solid var(--border); border-radius: var(--radius); }
+.step-head { width: 100%; text-align: left; background: none; border: 0; padding: .7em .9em; font-weight: 700; color: inherit; cursor: pointer; }
+.step.done .step-head { opacity: .8; }
+.step-body { padding: 0 .9em .9em; }
+.copy-row { display: flex; gap: .5rem; align-items: center; }
+.copy-row code { flex: 1; overflow-wrap: anywhere; padding: .4em .6em; background: var(--border); border-radius: calc(var(--radius) * .5); }
+.health { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+.health li { display: flex; gap: .6rem; align-items: flex-start; }
+.health p { margin: .1em 0 0; }
+.alert-banner { background: #b91c1c; color: #fff; padding: .6em 1em; font-weight: 600; }
+.alert-banner p { margin: .1em 0; }
+.alert-banner a { color: #fff; text-decoration: underline; }

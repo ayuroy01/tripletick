@@ -99,7 +99,7 @@ describe('at most once', () => {
       }
     } finally { fetchApi.restore(); }
     assert.deepEqual(states(b), ['failed']);
-    assert.match(recipients(b)[0].reason, /Meta said 130429/);
+    assert.match(recipients(b)[0].reason, /Too many messages at once/);
   });
 
   it('marks a timeout unknown and never resends it', async () => {
@@ -122,7 +122,7 @@ describe('at most once', () => {
     const fetchApi = metaApi((n) => (n === 1 ? metaError(503, 2) : metaError(400, 131026)));
     try { await tickBroadcasts(); } finally { fetchApi.restore(); }
     assert.deepEqual(states(b).sort(), ['failed', 'unknown']);
-    assert.match(recipients(b).find((r) => r.state === 'failed').reason, /131026/);
+    assert.match(recipients(b).find((r) => r.state === 'failed').reason, /could not be delivered/);
   });
 
   it('respects a STOP that arrives mid-broadcast', async () => {

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { api, closeLive, onLive } from './lib/api';
 import { confetti, playSound } from './lib/fun';
 import { applyPrefs, DEFAULT_PREFS, THEMES, type Prefs } from './lib/themes';
-import { AppContext, Logo, useApp, useHashRoute, type Me } from './lib/ui';
+import { AppContext, Logo, useApp, useData, useHashRoute, type Me } from './lib/ui';
 import { CallDock } from './CallDock';
 import { Analytics } from './pages/Analytics';
 import { Campaigns } from './pages/Campaigns';
@@ -173,6 +173,7 @@ function Shell() {
         </nav>
       )}
       <main className="content">
+        {me.role === 'admin' && !embed && <AlertBanner />}
         {page === 'inbox' && <Inbox conversationId={rest[0] ? Number(rest[0]) : undefined} />}
         {page === 'contacts' && <Contacts />}
         {page === 'campaigns' && isLead && <Campaigns />}
@@ -216,6 +217,18 @@ function Palette({ nav, close, setTheme }: { nav: typeof NAV; close: () => void;
           <li key={x.label}><button className={n === i ? 'hot' : ''} onClick={() => pick(n)}><span aria-hidden>{x.icon}</span> {x.label}</button></li>
         ))}</ul>
       </div>
+    </div>
+  );
+}
+
+/** A problem with a whole number, not one message: shown to admins until a send goes through again. */
+function AlertBanner() {
+  const { data } = useData<any[]>(() => api.get('/channels'), [], ['message']);
+  const bad = data?.filter((c) => c.alert) ?? [];
+  if (!bad.length) return null;
+  return (
+    <div className="alert-banner" role="alert" data-testid="channel-alert">
+      {bad.map((c) => <p key={c.id}><b>{c.name}:</b> {c.alert} <a href="#/settings">Open settings</a></p>)}
     </div>
   );
 }

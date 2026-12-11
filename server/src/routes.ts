@@ -12,7 +12,9 @@ import {
 } from './auth.ts';
 import { broadcastStatsAll, launch, previewAudience, retarget, segmentContacts, type Rule } from './broadcasts.ts';
 import { channelConfig, getChannel, publicChannel, type Channel } from './channels/index.ts';
-import { fetchTemplates, submitTemplate, uploadSample, type WhatsAppConfig } from './channels/whatsapp.ts';
+import { fetchTemplates, submitTemplate, subscribeApp, uploadSample, type WhatsAppConfig } from './channels/whatsapp.ts';
+import { channelHealth, checkCredentials, clearHealthCache } from './channel-health.ts';
+import { breakSimulator } from './channels/simulator.ts';
 import { mediaHeaderFormat, submissionComponents } from './templates.ts';
 import { config } from './config.ts';
 import { all, audit, DEFAULT_SETTINGS, get, getSettings, insert, parse, run, setSetting, tx } from './db.ts';
@@ -675,6 +677,34 @@ export function registerRoutes(app: FastifyInstance) {
   app.get('/api/channels', { preHandler: anyone }, (req) =>
     all<Channel>('SELECT * FROM channels ORDER BY id').map((c) => (req.user.role === 'admin' ? publicChannel(c) : { id: c.id, type: c.type, name: c.name, phone: c.phone, enabled: c.enabled })));
 
+  // Is this channel working, in words an owner can act on? Cached for a minute.
+  app.get('/api/channels/:id/health', { preHandler: admins }, async (req) => {
+    const c = getChannel(Number((req.params as any).id)) ?? fail(404, 'Channel not found');
+    if (c.type !== 'whatsapp_cloud') fail(404, 'Only WhatsApp channels have a health page');
+    const checks = await channelHealth(c);
+    // The newest customer message in the last half hour, so the setup wizard can offer a test reply to it.
+    const testChat = get<{ id: number }>("SELECT id FROM conversations WHERE channel_id = ? AND last_inbound_at > ? ORDER BY last_inbound_at DESC LIMIT 1", c.id, Date.now() - 30 * 60e3);
+    return { checks, alert: c.alert ?? null, testChat: testChat?.id ?? null };
+  });
+
+  app.post('/api/channels/:id/subscribe', { preHandler: admins }, async (req) => {
+    const c = getChannel(Number((req.params as any).id)) ?? fail(404, 'Channel not found');
+    if (c.type !== 'whatsapp_cloud') fail(404, 'Only WhatsApp channels can be subscribed');
+    await subscribeApp(channelConfig<WhatsAppConfig>(c)).catch((e) => fail(502, `Meta would not subscribe the app: ${e.message}`));
+    clearHealthCache(c.id);
+    audit(req.user, 'channels.subscribe', String(c.id));
+    return { ok: true };
+  });
+
+  // Try credentials before they are saved, so a typo is caught on the first screen of the wizard.
+  app.post('/api/channels/check', { preHandler: admins }, async (req) => {
+    const b = ((req.body as any)?.config ?? {}) as Record<string, string>;
+    for (const k of ['phoneNumberId', 'wabaId']) if (!/^\d{5,25}$/.test(String(b[k] ?? ''))) fail(400, `${k === 'wabaId' ? 'The WhatsApp Business Account ID' : 'The phone number ID'} should be a long number from Meta.`);
+    if (b.appId && !/^\d{5,25}$/.test(String(b.appId))) fail(400, 'The Meta app ID should be a long number.');
+    if (!b.accessToken) fail(400, 'Paste the access token.');
+    return { checks: await checkCredentials({ phoneNumberId: b.phoneNumberId, wabaId: b.wabaId, accessToken: b.accessToken, appSecret: b.appSecret ?? '', verifyToken: '', appId: b.appId }) };
+  });
+
   app.post('/api/channels', { preHandler: admins }, (req) => {
     const b = req.body as any;
     if (!['simulator', 'whatsapp_cloud'].includes(b.type)) fail(400, 'Unknown channel type');
@@ -766,6 +796,16 @@ export function registerRoutes(app: FastifyInstance) {
   });
 
   // --- Simulator: play the customer ---
+  // The "break it" menu: the next send on this simulator channel fails like Meta would fail it.
+  app.post('/api/simulator/break', { preHandler: simulatorGuard }, (req) => {
+    const b = req.body as any;
+    if (getChannel(Number(b.channelId))?.type !== 'simulator') fail(400, 'Pick a simulator channel');
+    const code = Number(b.code);
+    if (!Number.isInteger(code) || code <= 0) fail(400, 'Pick an error code');
+    breakSimulator(Number(b.channelId), code);
+    return { ok: true };
+  });
+
   app.post('/api/simulator/inbound', { preHandler: simulatorGuard }, async (req) => {
     const { channelId, from, name, body, form, bsuid, username, voice, location, reactionTo, emoji } = req.body as any;
     const channel = getChannel(Number(channelId));
@@ -816,6 +856,10 @@ export function registerRoutes(app: FastifyInstance) {
     const q = req.query as Record<string, string>;
     const tokens = all<Channel>("SELECT * FROM channels WHERE type = 'whatsapp_cloud'").map((c) => channelConfig<WhatsAppConfig>(c).verifyToken);
     if (q['hub.mode'] === 'subscribe' && q['hub.verify_token'] && tokens.includes(q['hub.verify_token'])) {
+      // Meta reaching us at all proves the address and token are right, which is what the setup wizard waits for.
+      for (const c of all<Channel>("SELECT * FROM channels WHERE type = 'whatsapp_cloud'")) {
+        if (channelConfig<WhatsAppConfig>(c).verifyToken === q['hub.verify_token']) run('UPDATE channels SET last_webhook_at = ? WHERE id = ?', Date.now(), c.id);
+      }
       return reply.type('text/plain').send(q['hub.challenge']);
     }
     return reply.status(403).send({ error: 'Verification failed' });

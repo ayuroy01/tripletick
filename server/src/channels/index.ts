@@ -3,7 +3,7 @@ import { openSecret } from '../secrets.ts';
 import { simulator } from './simulator.ts';
 import { whatsappCloud } from './whatsapp.ts';
 
-export interface Channel { id: number; type: string; name: string; phone: string; config: string; enabled: number }
+export interface Channel { id: number; type: string; name: string; phone: string; config: string; enabled: number; last_webhook_at?: number | null; alert?: string | null }
 
 export type Outbound = (
   | { kind: 'text'; to: string; body: string }

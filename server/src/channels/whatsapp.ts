@@ -289,3 +289,15 @@ export async function uploadSample(cfg: WhatsAppConfig, file: { path: string; mi
 
 export const submitTemplate = (cfg: WhatsAppConfig, t: { name: string; language: string; category: string; components: unknown[]; named?: boolean }) =>
   postJson(cfg, `${cfg.wabaId}/message_templates`, { name: t.name, language: t.language, category: t.category, ...(t.named ? { parameter_format: 'NAMED' } : {}), components: t.components });
+
+// --- Used by the connection health page ---
+
+export const graphGet = (cfg: WhatsAppConfig, path: string) => call(cfg, path);
+
+/** Meta's token inspector. The caller is the app (its id and secret) when we have them, otherwise the token itself. */
+export function debugToken(cfg: WhatsAppConfig) {
+  const caller = cfg.appId && cfg.appSecret ? `${cfg.appId}|${cfg.appSecret}` : cfg.accessToken;
+  return call(cfg, `debug_token?${new URLSearchParams({ input_token: cfg.accessToken })}`, { headers: { authorization: `Bearer ${caller}` } });
+}
+
+export const subscribeApp = (cfg: WhatsAppConfig) => postJson(cfg, `${cfg.wabaId}/subscribed_apps`, {});

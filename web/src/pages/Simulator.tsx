@@ -139,6 +139,12 @@ export function Simulator() {
             <button className="chip" onClick={() => sendExtra({ location: { lat: 12.9716, lng: 77.5946, name: 'Our shop' } })}>📍 Location</button>
             <button className="chip" disabled={!lastBusiness} onClick={() => lastBusiness && sendExtra({ reactionTo: lastBusiness.id, emoji: '👍' })}>👍 React to last reply</button>
           </div>
+          <h3>Break it</h3>
+          <label>Make the next reply fail like Meta would<select value="" aria-label="Break the next send" onChange={(e) => { if (e.target.value && channel) api.post('/simulator/break', { channelId: channel, code: Number(e.target.value) }).then(() => toast('The next reply will fail'), (err) => toast(err.message, 'error')); }}>
+            <option value="">Pick a problem…</option>
+            <option value="190">190: access token expired</option><option value="131031">131031: account locked</option><option value="368">368: policy restriction</option>
+            <option value="131042">131042: payment problem</option><option value="131047">131047: 24-hour window closed</option><option value="130429">130429: rate limit</option>
+          </select></label>
           <h3>Try saying</h3>
           <div className="chips">
             {['menu', 'How long does shipping take?', 'This is terrible, I want a refund', 'STOP', 'START'].map((s) => <button key={s} className="chip" onClick={() => say(s)}>{s}</button>)}
