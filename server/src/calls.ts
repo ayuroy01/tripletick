@@ -7,8 +7,8 @@ import { callAction, type ParsedCall, type WhatsAppConfig } from './channels/wha
 import { all, audit, get, insert, run, tx } from './db.ts';
 import { publish } from './events.ts';
 import { anyone, fail, leads } from './http.ts';
-import { addSystemNote, ensureConversation, hasConsent, normalizePhone, send, SendBlocked, upsertContact } from './messaging.ts';
-import { maskPhone, masks, seeConversation } from './routes.ts';
+import { addSystemNote, ensureConversation, hasConsent, hasPhone, normalizePhone, resolveContact, send, SendBlocked, upsertContact } from './messaging.ts';
+import { seeConversation, shownPhone } from './routes.ts';
 
 const RING_MS = 60e3;
 const NO_PERMISSION = 138006;
@@ -68,12 +68,12 @@ export function onCallEvent(channelId: number, e: ParsedCall) {
       run('UPDATE calls SET sdp_answer = ? WHERE id = ?', e.sdp ?? null, existing.id);
       publish({ type: 'call', id: existing.id });
     } else if (!outbound) {
-      ring(ensureConversation(upsertContact(e.from, e.name), channelId), e.externalId, e.sdp);
+      ring(ensureConversation(resolveContact({ phone: e.from, bsuid: e.bsuid, username: e.username, name: e.name }), channelId), e.externalId, e.sdp);
     }
   } else if (e.event === 'terminate') {
     let call = existing;
     if (!call && !outbound) {
-      const id = ring(ensureConversation(upsertContact(e.from, e.name), channelId), e.externalId, undefined);
+      const id = ring(ensureConversation(resolveContact({ phone: e.from, bsuid: e.bsuid, username: e.username, name: e.name }), channelId), e.externalId, undefined);
       call = id ? getCall(id) : undefined;
     }
     if (!call) return;
@@ -111,8 +111,8 @@ function visibleCall(req: FastifyRequest, id: number) {
 }
 
 function viewCall(u: User, c: Call) {
-  const k = get<{ name: string; phone: string }>('SELECT k.name, k.phone FROM contacts k JOIN conversations v ON v.contact_id = k.id WHERE v.id = ?', c.conversation_id);
-  return { ...c, contact: k?.name || (k ? (masks(u) ? maskPhone(k.phone) : k.phone) : '') };
+  const k = get<{ name: string; phone: string; username: string }>('SELECT k.name, k.phone, k.username FROM contacts k JOIN conversations v ON v.contact_id = k.id WHERE v.id = ?', c.conversation_id);
+  return { ...c, contact: k?.name || (k ? shownPhone(u, k) : '') };
 }
 
 function simCall(id: number) {
@@ -153,7 +153,7 @@ export function registerCallRoutes(app: FastifyInstance) {
     if (channel.type === 'whatsapp_cloud') {
       try {
         const res = await callAction(channelConfig<WhatsAppConfig>(channel), {
-          to: conv.phone.replace(/\D/g, ''), action: 'connect', session: { sdp_type: 'offer', sdp: String(sdp) },
+          ...(conv.phone.startsWith('@') ? { recipient: conv.phone.slice(1) } : { to: conv.phone.replace(/\D/g, '') }), action: 'connect', session: { sdp_type: 'offer', sdp: String(sdp) },
         });
         externalId = res.calls?.[0]?.id ?? externalId;
       } catch (e: any) {
@@ -251,7 +251,7 @@ export function registerCallRoutes(app: FastifyInstance) {
   app.post('/api/call-lists', { preHandler: leads }, (req) => {
     const b = req.body as any;
     if (!b.name || !b.channelId) fail(400, 'Name and channel are required');
-    const audience = segmentContacts(b.segmentId ? Number(b.segmentId) : null).filter((c) => c.opted_in && !c.opted_out_at);
+    const audience = segmentContacts(b.segmentId ? Number(b.segmentId) : null).filter((c) => c.opted_in && !c.opted_out_at && hasPhone(c.phone));
     const id = tx(() => {
       const listId = insert('INSERT INTO call_lists(name, channel_id, script, created_at) VALUES(?, ?, ?, ?)', String(b.name), Number(b.channelId), String(b.script ?? ''), Date.now());
       for (const c of audience) insert('INSERT INTO call_list_items(list_id, contact_id) VALUES(?, ?)', listId, c.id);

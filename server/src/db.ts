@@ -112,6 +112,9 @@ export const MIGRATIONS: string[] = [
      id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE, sender TEXT NOT NULL, data TEXT NOT NULL,
      state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, error TEXT, created_at INTEGER NOT NULL);
    CREATE INDEX idx_webhook_events_due ON webhook_events(state, next_at);`,
+  // Customers whose number Meta hides. One person has a different BSUID per Meta business, so ids live apart from the contact.
+  `CREATE TABLE contact_identities (bsuid TEXT PRIMARY KEY, contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE);
+   ALTER TABLE contacts ADD COLUMN username TEXT NOT NULL DEFAULT '';`,
 ];
 
 let db: DatabaseSync | undefined;

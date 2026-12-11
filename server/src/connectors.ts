@@ -100,7 +100,7 @@ export async function syncConnector(c: Connector) {
   if (!push || syncing.has(c.id)) return;
   syncing.add(c.id);
   try {
-    const n = await push(cfg(c), all<Contact>('SELECT id, name, phone, email FROM contacts'));
+    const n = await push(cfg(c), all<Contact>("SELECT id, name, phone, email FROM contacts WHERE phone LIKE '+%'"));
     run('UPDATE connectors SET last_status = ?, last_synced_at = ? WHERE id = ?', `Synced ${n} contacts`, Date.now(), c.id);
   } catch (e) {
     run('UPDATE connectors SET last_status = ?, last_synced_at = ? WHERE id = ?', `Failed: ${(e as Error).message}`, Date.now(), c.id);
