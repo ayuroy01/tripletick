@@ -17,6 +17,7 @@ const { receiveInbound } = await import('../src/messaging.ts');
 const { emitWebhook } = await import('../src/events.ts');
 const { checkOutboundUrl, isPrivateAddress, postGuarded } = await import('../src/netguard.ts');
 const { seedDemo } = await import('../src/seed.ts');
+const { drainWebhooks } = await import('../src/webhooks.ts');
 
 setSimulatorDelays({ delivered: 3_600_000, read: 3_600_000 });
 
@@ -198,6 +199,7 @@ describe('migrations and inbound idempotency', () => {
       for (let i = 0; i < 2; i++) {
         const r = await app.inject({ method: 'POST', url: '/webhooks/whatsapp', payload: body, headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig } });
         assert.equal(r.statusCode, 200);
+        await drainWebhooks();
       }
     } finally { m.mock.restore(); }
     assert.equal(get<any>("SELECT COUNT(*) n FROM messages WHERE external_id = 'wamid.media'").n, 1);

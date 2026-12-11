@@ -7,7 +7,7 @@ To start: open a fresh session with `claude --model sonnet` and say **"Do the ne
 | # | Task | Model | Size | Status |
 | --- | --- | --- | --- | --- |
 | | **Stage 1: stop losing and duplicating messages** | | | |
-| 01 | [Reliable webhook intake](01-webhook-intake.md) | Sonnet | M | todo |
+| 01 | [Reliable webhook intake](01-webhook-intake.md) | Sonnet | M | done (draft PR) |
 | 02 | [Customers with WhatsApp usernames](02-usernames.md) | Sonnet | L | todo |
 | 03 | [Voice notes, video, reactions and replies](03-message-types.md) | Sonnet | L | todo |
 | 04 | [Broadcasts that never double-send](04-broadcasts.md) | Sonnet | M | todo |

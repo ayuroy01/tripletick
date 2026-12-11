@@ -1,5 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, createReadStream, existsSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { admins, anyone, cookieToken, fail, HttpError, leads, setCookie } from './http.ts';
@@ -11,18 +11,17 @@ import {
 } from './auth.ts';
 import { broadcastStats, launch, retarget, segmentContacts, type Rule } from './broadcasts.ts';
 import { channelConfig, getChannel, publicChannel, type Channel } from './channels/index.ts';
-import { downloadMedia, fetchTemplates, parseWebhook, submitTemplate, verifySignature, type WhatsAppConfig } from './channels/whatsapp.ts';
+import { fetchTemplates, submitTemplate, type WhatsAppConfig } from './channels/whatsapp.ts';
 import { config } from './config.ts';
 import { all, audit, DEFAULT_SETTINGS, get, getSettings, insert, parse, run, setSetting, tx } from './db.ts';
 import { publish, subscribe, type LiveEvent } from './events.ts';
 import { checkOutboundUrl } from './netguard.ts';
 import { sealSecret } from './secrets.ts';
-import { onCallEvent, onCallStatus } from './calls.ts';
+import { MEDIA_TYPES, saveMedia } from './media.ts';
 import { recordConversion } from './connectors.ts';
 import { ACHIEVEMENTS, awardResolve } from './gamification.ts';
 import { addNote, addSystemNote, applyStatus, assign, ensureConversation, normalizePhone, receiveInbound, send, SendBlocked, upsertContact, windowOpen, type Draft } from './messaging.ts';
 
-const MEDIA_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'application/pdf': 'pdf' };
 
 // --- Masking: agents see just enough of a customer's details to do the job ---
 export const maskPhone = (p: string) => (p.length > 6 ? `${p.slice(0, 3)}${'•'.repeat(p.length - 6)}${p.slice(-3)}` : '•••');
@@ -726,47 +725,4 @@ export function registerRoutes(app: FastifyInstance) {
     }
     return reply.status(403).send({ error: 'Verification failed' });
   });
-
-  app.post('/webhooks/whatsapp', async (req, reply) => {
-    const raw = req.rawBody ?? Buffer.alloc(0);
-    const { messages, statuses, calls, callStatuses } = parseWebhook(req.body);
-    const channels = all<Channel>("SELECT * FROM channels WHERE type = 'whatsapp_cloud' AND enabled = 1");
-    const ids = new Set([...messages.map((m) => m.phoneNumberId), ...parsedPhoneIds(req.body)]);
-    const owners = channels.filter((c) => ids.has(channelConfig<WhatsAppConfig>(c).phoneNumberId));
-    // The signature decides trust. The payload only says which channel's secret to check it with.
-    if (!owners.length || !owners.every((c) => verifySignature(raw, req.headers['x-hub-signature-256'], channelConfig<WhatsAppConfig>(c).appSecret))) {
-      return reply.status(401).send({ error: 'Bad signature' });
-    }
-    for (const s of statuses) applyStatus(s.externalId, s.status, s.error);
-    for (const c of calls) {
-      const channel = owners.find((o) => channelConfig<WhatsAppConfig>(o).phoneNumberId === c.phoneNumberId);
-      if (channel) onCallEvent(channel.id, c);
-    }
-    for (const s of callStatuses) onCallStatus(s.externalId, s.status);
-    for (const m of messages) {
-      const channel = owners.find((c) => channelConfig<WhatsAppConfig>(c).phoneNumberId === m.phoneNumberId)!;
-      const payload: Record<string, unknown> = {};
-      if (m.externalId && get('SELECT 1 FROM messages WHERE external_id = ?', m.externalId)) continue; // a retry: skip the download too
-      if (m.mediaId) {
-        const ext = MEDIA_TYPES[(m.mime ?? '').split(';')[0]];
-        if (ext) {
-          const buf = await downloadMedia(channelConfig<WhatsAppConfig>(channel), m.mediaId).catch(() => null);
-          if (buf) Object.assign(payload, { mediaFile: saveMedia(buf, ext), mime: m.mime, fileName: m.fileName ?? 'attachment' });
-        }
-      }
-      await receiveInbound({ channelId: channel.id, from: m.from, name: m.name, body: m.body, kind: m.kind, payload, externalId: m.externalId, referral: m.referral, form: m.form });
-    }
-    return { ok: true };
-  });
-}
-
-function parsedPhoneIds(body: any): string[] {
-  return (body?.entry ?? []).flatMap((e: any) => (e?.changes ?? []).map((c: any) => String(c?.value?.metadata?.phone_number_id ?? '')));
-}
-
-export function saveMedia(buf: Buffer, ext: string) {
-  mkdirSync(config.mediaDir, { recursive: true });
-  const file = `${randomUUID()}.${ext}`;
-  writeFileSync(join(config.mediaDir, file), buf);
-  return file;
 }
