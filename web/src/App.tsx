@@ -107,7 +107,7 @@ export function App() {
 }
 
 function Login({ onDone }: { onDone: () => void }) {
-  const [state, setState] = useState<{ needsSetup: boolean; demo: boolean }>();
+  const [state, setState] = useState<{ needsSetup: boolean; needsCode?: boolean; demo: boolean }>();
   const [error, setError] = useState('');
   useEffect(() => { api.get('/auth/state').then(setState); }, []);
   if (!state) return null;
@@ -129,6 +129,8 @@ function Login({ onDone }: { onDone: () => void }) {
         {state.needsSetup && <label>Your name<input name="name" required autoComplete="name" /></label>}
         <label>Email<input name="email" type="email" required autoComplete="username" defaultValue={state.demo ? 'demo@tripletick.local' : ''} /></label>
         <label>Password<input name="password" type="password" required minLength={state.needsSetup ? 8 : 1} autoComplete={state.needsSetup ? 'new-password' : 'current-password'} defaultValue={state.demo ? 'tripletick' : ''} /></label>
+        {state.needsSetup && state.needsCode && <label>Setup code<input name="setupCode" required autoComplete="off" spellCheck={false} placeholder="Printed in the server log" /></label>}
+        {state.needsSetup && <label className="check"><input type="checkbox" name="practicePhone" /> Add a practice phone, so you can try the inbox without WhatsApp</label>}
         {error && <p className="error" role="alert">{error}</p>}
         <button className="btn primary">{state.needsSetup ? 'Create workspace' : 'Sign in'}</button>
         {state.demo && <p className="muted small">Demo mode: all the data here is made up.</p>}
@@ -152,7 +154,7 @@ function Shell() {
     return () => removeEventListener('keydown', on);
   }, []);
 
-  const nav = NAV.filter((n) => (!n.lead || isLead) && (n.id !== 'arena' || me.funMode));
+  const nav = NAV.filter((n) => (!n.lead || isLead) && (n.id !== 'arena' || me.funMode) && (n.id !== 'simulator' || isLead || me.demo));
   return (
     <div className={embed ? 'shell embed' : 'shell'}>
       {!embed && (

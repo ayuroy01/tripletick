@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
+import type { ServerResponse } from 'node:http';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { admins, anyone, cookieToken, fail, HttpError, leads, setCookie } from './http.ts';
+import { admins, anyone, cookieToken, fail, HttpError, leads, setCookie, simulatorGuard } from './http.ts';
 import { aiMode, magicReplies, rewrite, summarize } from './ai.ts';
 import { botJourney, overview, parseCsv, toCsv } from './analytics.ts';
 import {
@@ -17,6 +18,8 @@ import { all, audit, DEFAULT_SETTINGS, get, getSettings, insert, parse, run, set
 import { publish, subscribe, type LiveEvent } from './events.ts';
 import { checkOutboundUrl } from './netguard.ts';
 import { sealSecret } from './secrets.ts';
+import { setupCodeMatches, setupCodeRequired } from './setup.ts';
+import { checkLogin, checkSetup, loginFailed, loginSucceeded, setupFailed } from './throttle.ts';
 import { hiddenFields, hideFields, maskCards, maskEmail, maskPhone, masks, redactFor, shownPhone } from './privacy.ts';
 import { canonicalMime, detectMedia, isInline, MAX_UPLOAD, mimeOfExt, parseRange, saveMedia, sameKind, uploadExt } from './media.ts';
 import { recordConversion } from './connectors.ts';
@@ -116,14 +119,11 @@ export function crud(app: FastifyInstance, path: string, table: string, cols: st
   });
 }
 
-const attempts = new Map<string, { n: number; until: number }>();
-function throttle(key: string) {
-  const a = attempts.get(key);
-  if (a && a.until > Date.now() && a.n >= 8) fail(429, 'Too many attempts. Try again in a few minutes.');
-}
-function recordFailure(key: string) {
-  const a = attempts.get(key);
-  attempts.set(key, { n: a && a.until > Date.now() ? a.n + 1 : 1, until: Date.now() + 5 * 60e3 });
+const liveStreams = new Set<ServerResponse>();
+/** Open event streams never end by themselves, and a server can't finish closing while any are open. */
+export function closeLiveStreams() {
+  for (const res of liveStreams) res.end();
+  liveStreams.clear();
 }
 
 export function registerRoutes(app: FastifyInstance) {
@@ -137,14 +137,23 @@ export function registerRoutes(app: FastifyInstance) {
   });
 
   // --- Auth ---
-  app.get('/api/auth/state', () => ({ needsSetup: !get('SELECT 1 FROM users LIMIT 1'), demo: config.demo }));
+  app.get('/api/auth/state', () => {
+    const needsSetup = !get('SELECT 1 FROM users LIMIT 1');
+    return { needsSetup, needsCode: needsSetup && setupCodeRequired(), demo: config.demo };
+  });
 
   app.post('/api/auth/setup', (req, reply) => {
     if (get('SELECT 1 FROM users LIMIT 1')) fail(409, 'This workspace is already set up');
-    const { name, email, password } = req.body as any;
+    // Whoever reaches a fresh install first would own it, so the first admin must show the code from the server log.
+    checkSetup(req.ip);
+    const { name, email, password, setupCode, practicePhone } = req.body as any;
+    if (setupCodeRequired() && !setupCodeMatches(setupCode)) {
+      setupFailed(req.ip);
+      fail(403, 'That setup code is not right. It is printed in the server log when Triple Tick starts.');
+    }
     if (!name || !email || String(password ?? '').length < 8) fail(400, 'Name, email and a password of at least 8 characters are required');
     const id = insert("INSERT INTO users(name, email, pass_hash, role, created_at) VALUES(?, ?, ?, 'admin', ?)", name, email, hashPassword(password), Date.now());
-    if (!get('SELECT 1 FROM channels LIMIT 1')) {
+    if (practicePhone && !get('SELECT 1 FROM channels LIMIT 1')) {
       insert("INSERT INTO channels(type, name, phone, created_at) VALUES('simulator', 'Simulator', '+10000000000', ?)", Date.now());
     }
     setCookie(reply, createSession(id), 14 * 86400);
@@ -153,14 +162,13 @@ export function registerRoutes(app: FastifyInstance) {
 
   app.post('/api/auth/login', (req, reply) => {
     const { email, password } = req.body as any;
-    const key = `${req.ip}:${String(email).toLowerCase()}`;
-    throttle(key);
+    checkLogin(req.ip, String(email));
     const u = get<User & { pass_hash: string }>('SELECT * FROM users WHERE email = ? AND active = 1', String(email));
     if (!u || !verifyPassword(String(password), u.pass_hash)) {
-      recordFailure(key);
+      loginFailed(req.ip, String(email));
       fail(401, 'That email and password combination is not right');
     }
-    attempts.delete(key);
+    loginSucceeded(req.ip, String(email));
     setCookie(reply, createSession(u!.id), 14 * 86400);
     audit(u!.id, 'auth.login');
     return publicUser(u!);
@@ -175,7 +183,7 @@ export function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/me', { preHandler: anyone }, (req) => ({
     ...publicUser(req.user),
-    workspace: getSettings().workspace_name, funMode: getSettings().fun_mode, aiMode: aiMode(),
+    workspace: getSettings().workspace_name, funMode: getSettings().fun_mode, aiMode: aiMode(), demo: config.demo,
   }));
 
   app.patch('/api/me/prefs', { preHandler: anyone }, (req) => {
@@ -196,7 +204,8 @@ export function registerRoutes(app: FastifyInstance) {
     };
     const off = subscribe(write);
     const ping = setInterval(() => reply.raw.write(': ping\n\n'), 25000);
-    req.raw.on('close', () => { off(); clearInterval(ping); });
+    liveStreams.add(reply.raw);
+    req.raw.on('close', () => { off(); clearInterval(ping); liveStreams.delete(reply.raw); });
   });
 
   // --- Conversations ---
@@ -735,7 +744,7 @@ export function registerRoutes(app: FastifyInstance) {
   });
 
   // --- Simulator: play the customer ---
-  app.post('/api/simulator/inbound', { preHandler: anyone }, async (req) => {
+  app.post('/api/simulator/inbound', { preHandler: simulatorGuard }, async (req) => {
     const { channelId, from, name, body, form, bsuid, username, voice, location, reactionTo, emoji } = req.body as any;
     const channel = getChannel(Number(channelId));
     if (channel?.type !== 'simulator') fail(400, 'Pick a simulator channel');
@@ -762,7 +771,7 @@ export function registerRoutes(app: FastifyInstance) {
     return receiveInbound({ ...who, body: String(body ?? ''), form });
   });
 
-  app.get('/api/simulator/thread', { preHandler: anyone }, (req) => {
+  app.get('/api/simulator/thread', { preHandler: simulatorGuard }, (req) => {
     const { channelId, from, bsuid } = req.query as any;
     // Simulator only: this bypasses inbox permissions, so it must never read a real channel.
     if (getChannel(Number(channelId))?.type !== 'simulator') fail(400, 'Pick a simulator channel');

@@ -16,6 +16,29 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chrome
+      - run: |
+          TT_DEMO=1 TT_DATA_DIR="$RUNNER_TEMP/e2e" npm start &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:4310/health/live && break; sleep 1; done
+          npm run e2e
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm audit --omit=dev --audit-level=high
   docker:
     runs-on: ubuntu-latest
     steps:

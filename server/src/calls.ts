@@ -6,7 +6,7 @@ import { channelConfig, getChannel, type Channel } from './channels/index.ts';
 import { callAction, type ParsedCall, type WhatsAppConfig } from './channels/whatsapp.ts';
 import { all, audit, get, insert, run, tx } from './db.ts';
 import { publish } from './events.ts';
-import { anyone, fail, leads } from './http.ts';
+import { anyone, fail, leads, simulatorGuard } from './http.ts';
 import { addSystemNote, ensureConversation, hasConsent, hasPhone, normalizePhone, resolveContact, send, SendBlocked, upsertContact } from './messaging.ts';
 import { seeConversation, shownPhone } from './routes.ts';
 
@@ -207,7 +207,7 @@ export function registerCallRoutes(app: FastifyInstance) {
   });
 
   // --- Simulator: the customer's side of a call ---
-  app.post('/api/simulator/call', { preHandler: anyone }, (req) => {
+  app.post('/api/simulator/call', { preHandler: simulatorGuard }, (req) => {
     const { channelId, from, name, sdp } = req.body as any;
     const channel = getChannel(Number(channelId));
     if (channel?.type !== 'simulator') fail(400, 'Pick a simulator channel');
@@ -216,7 +216,7 @@ export function registerCallRoutes(app: FastifyInstance) {
     return { id };
   });
 
-  app.get('/api/simulator/calls', { preHandler: anyone }, (req) => {
+  app.get('/api/simulator/calls', { preHandler: simulatorGuard }, (req) => {
     const { channelId, from } = req.query as any;
     if (getChannel(Number(channelId))?.type !== 'simulator') fail(400, 'Pick a simulator channel');
     return all<Call>(
@@ -226,7 +226,7 @@ export function registerCallRoutes(app: FastifyInstance) {
     );
   });
 
-  app.post('/api/simulator/calls/:id/answer', { preHandler: anyone }, (req) => {
+  app.post('/api/simulator/calls/:id/answer', { preHandler: simulatorGuard }, (req) => {
     const c = simCall(Number((req.params as any).id));
     const res = run("UPDATE calls SET status = 'active', sdp_answer = ?, answered_at = ? WHERE id = ? AND status = 'ringing' AND direction = 'out'", String((req.body as any).sdp), Date.now(), c.id);
     if (!res.changes) fail(409, 'That call is no longer ringing');
@@ -234,7 +234,7 @@ export function registerCallRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.post('/api/simulator/calls/:id/hangup', { preHandler: anyone }, (req) => {
+  app.post('/api/simulator/calls/:id/hangup', { preHandler: simulatorGuard }, (req) => {
     const c = simCall(Number((req.params as any).id));
     finishCall(c.id, c.answered_at ? 'completed' : 'declined');
     return { ok: true };

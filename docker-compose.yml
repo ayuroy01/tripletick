@@ -2,10 +2,30 @@ services:
   tripletick:
     build: .
     restart: unless-stopped
-    ports: ["4310:4310"]
+    # Only this machine can reach it. Put HTTPS in front (see the Caddy service below) rather than publishing the port.
+    ports: ["127.0.0.1:4310:4310"]
     environment:
       TT_PUBLIC_URL: ${TT_PUBLIC_URL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      TT_AI_MODEL: ${TT_AI_MODEL:-claude-opus-5-5}
+      # Encrypts saved tokens. Set it before first start and keep it apart from your backups.
+      # Changing it later makes every saved WhatsApp token and signing secret unreadable, so you would re-enter them.
+      TT_SECRET_KEY: ${TT_SECRET_KEY:-}
+      TT_ICE_SERVERS: ${TT_ICE_SERVERS:-}
+      # Set to 1 when a reverse proxy such as Caddy is in front, so each visitor keeps their own address.
+      TT_TRUST_PROXY: ${TT_TRUST_PROXY:-}
+      # The code a new install asks for before it lets anyone create the first admin. Printed in the log if you leave this empty.
+      TT_SETUP_CODE: ${TT_SETUP_CODE:-}
     volumes: ["tripletick-data:/data"]
+
+  # HTTPS in front of it. Uncomment, point a DNS record at this machine, put your domain in Caddyfile, and set TT_TRUST_PROXY=1.
+  # Caddyfile:   chat.example.com { reverse_proxy tripletick:4310 }
+  # caddy:
+  #   image: caddy:2
+  #   restart: unless-stopped
+  #   ports: ["80:80", "443:443"]
+  #   volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy-data:/data"]
+  #   depends_on: [tripletick]
 volumes:
   tripletick-data:
+  # caddy-data:

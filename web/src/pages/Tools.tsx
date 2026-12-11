@@ -63,6 +63,7 @@ export function Tools() {
   return (
     <div className="page">
       <PageHead title="Tools" sub="Free growth helpers. No sign-up walls." />
+      <p className="muted small">Embedding the inbox in another site (a CRM, say)? The server only allows framing by itself unless you set <code>TT_EMBED_ORIGINS</code> to the site's address, such as <code>https://crm.example.com</code>.</p>
       <div className="grid-2">
         <section className="card form">
           <h3>Chat link and QR code</h3>

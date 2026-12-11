@@ -17,6 +17,8 @@
     "demo": "npm run build && TT_DEMO=1 npm start",
     "test": "node --disable-warning=ExperimentalWarning --test \"server/test/*.test.ts\" \"web/test/*.test.ts\"",
     "e2e": "node e2e/smoke.mjs",
+    "backup": "node --disable-warning=ExperimentalWarning server/src/backup.ts backup",
+    "restore": "node --disable-warning=ExperimentalWarning server/src/backup.ts restore",
     "typecheck": "tsc --noEmit -p server && tsc --noEmit -p web"
   },
   "dependencies": {

@@ -437,8 +437,8 @@ describe('regressions', () => {
     const admin = await login('demo@tripletick.local');
     const wa = (await api(admin, 'POST', '/api/channels', { type: 'whatsapp_cloud', name: 'WA', config: {} })).json();
     await receiveInbound({ channelId: wa.id, from: '+15559999', body: 'private' });
-    const sky = await login('sky@tripletick.local');
-    const r = await api(sky, 'GET', `/api/simulator/thread?channelId=${wa.id}&from=%2B15559999`);
+    // Team leads can reach the simulator, so this is what stops it reading a real channel.
+    const r = await api(admin, 'GET', `/api/simulator/thread?channelId=${wa.id}&from=%2B15559999`);
     assert.equal(r.statusCode, 400);
     assert.ok(!r.body.includes('private'));
   });

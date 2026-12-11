@@ -141,6 +141,11 @@ export function openDb(path: string): DatabaseSync {
   return db;
 }
 
+export function closeDb() {
+  db?.close();
+  db = undefined;
+}
+
 export const schemaVersion = () => Number((conn().prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
 
 function migrate() {
