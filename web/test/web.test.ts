@@ -58,3 +58,20 @@ describe('sensitive field warning', () => {
     assert.deepEqual(sensitiveUsed(['{{address}}'], []), []);
   });
 });
+
+describe('template form helpers', () => {
+  it('builds Meta components and finds placeholders by place', async () => {
+    const { toComponents, placeholders, previewOf } = await import('../src/lib/templates.ts');
+    const c = toComponents({
+      header: { format: 'IMAGE', text: '' }, body: 'Hi {{1}}, order {{order_id}}', footer: 'Reply STOP',
+      buttons: [{ type: 'QUICK_REPLY', text: 'Thanks' }, { type: 'URL', text: 'Track', url: 'https://x.test/{{1}}' }, { type: 'PHONE_NUMBER', text: 'Call', phone_number: '+1555' }, { type: 'QUICK_REPLY', text: '  ' }],
+    });
+    assert.deepEqual(c.map((x: any) => x.type), ['HEADER', 'BODY', 'FOOTER', 'BUTTONS']);
+    assert.equal(c[3].buttons.length, 3);
+    assert.deepEqual(placeholders(c).map((p: any) => p.place), ['body.1', 'body.order_id', 'button.1']);
+    const p = previewOf(c, { 'body.1': { sample: 'Maya' }, 'body.order_id': { fallback: 'A-1' } });
+    assert.equal(p.body, 'Hi Maya, order A-1');
+    assert.equal(p.media, 'image');
+    assert.deepEqual(p.buttons, ['Thanks', 'Track', 'Call']);
+  });
+});

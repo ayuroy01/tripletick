@@ -140,11 +140,24 @@ await page.goto(`${BASE}/#/campaigns`);
 await page.getByRole('button', { name: 'New broadcast' }).click();
 await page.getByLabel('Name').fill('Spring drop');
 await page.getByLabel('Audience').selectOption({ index: 1 });
+await page.getByTestId('broadcast-samples').waitFor({ timeout: 5000 });
 await page.getByRole('button', { name: 'Create broadcast' }).click();
 await page.getByText('done', { exact: true }).first().waitFor({ timeout: 15000 });
 await page.getByText('Skipped:').first().waitFor({ timeout: 3000 }).catch(() => {});
 await shot('campaigns');
 step('broadcast sent through the scheduler');
+
+// Template with a field picker and a live preview.
+await page.getByRole('tab', { name: 'Templates' }).click();
+await page.getByRole('button', { name: 'New template' }).click();
+await page.getByLabel('Name', { exact: true }).fill('e2e_parcel');
+await page.getByLabel(/^Body/).fill('Hi {{1}}, your parcel is on its way.');
+await page.getByLabel('Sample for {{1}}').fill('Maya');
+await page.getByLabel('Sample for {{1}}').waitFor();
+await page.getByLabel('Preview').getByText('Hi Maya, your parcel is on its way.').waitFor({ timeout: 3000 });
+await page.getByRole('button', { name: 'Save and submit' }).click();
+await page.getByRole('cell', { name: 'e2e_parcel' }).waitFor({ timeout: 5000 });
+step('template made with a live preview and a field picker');
 
 // Call list.
 await page.getByRole('tab', { name: 'Call lists' }).click();

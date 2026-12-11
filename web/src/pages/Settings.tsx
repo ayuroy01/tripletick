@@ -108,6 +108,7 @@ function Channels() {
             <label>Display phone<input name="phone" required /></label>
             <label>Phone number ID<input name="phoneNumberId" required /></label>
             <label>WhatsApp Business Account ID<input name="wabaId" required /></label>
+            <label>Meta app ID (only to submit templates with an image, video or document header)<input name="appId" /></label>
             <label>Access token<input name="accessToken" type="password" required autoComplete="off" /></label>
             <label>App secret<input name="appSecret" type="password" required autoComplete="off" /></label>
             <label>Webhook verify token (make one up)<input name="verifyToken" required autoComplete="off" /></label>

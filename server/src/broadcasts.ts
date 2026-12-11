@@ -1,6 +1,7 @@
 import { all, get, getSettings, insert, parse, run, tx } from './db.ts';
 import { publish } from './events.ts';
 import { ensureConversation, hasConsent, send } from './messaging.ts';
+import { buildTemplateComponents } from './templates.ts';
 
 export interface Rule { field: string; op: string; value?: string }
 export interface Contact { id: number; name: string; phone: string; email: string; tags: string; fields: string; opted_in: number; opted_out_at: number | null; created_at: number }
@@ -54,11 +55,22 @@ export function planAudience(segmentId: number | null, audience?: Contact[]) {
   return (audience ?? segmentContacts(segmentId)).map((c) => ({ contact: c, reason: suppressionReason(c, cap) }));
 }
 
-export function previewAudience(segmentId: number | null) {
+export function previewAudience(segmentId: number | null, templateId?: number | null) {
   const plan = planAudience(segmentId);
   const skipped: Record<string, number> = {};
   for (const p of plan) if (p.reason) skipped[p.reason] = (skipped[p.reason] ?? 0) + 1;
-  return { total: plan.length, willSend: plan.filter((p) => !p.reason).length, skipped };
+  const reachable = plan.filter((p) => !p.reason).map((p) => p.contact);
+  const result: { total: number; willSend: number; skipped: Record<string, number>; samples: { name: string; text: string }[]; missing: number } = {
+    total: plan.length, willSend: reachable.length, skipped, samples: [], missing: 0,
+  };
+  const t = templateId ? get<any>('SELECT * FROM templates WHERE id = ?', templateId) : undefined;
+  if (t) {
+    // The same fill-in the send uses, so what the preview shows is what each person would read.
+    const built = reachable.map((c) => ({ c, b: buildTemplateComponents(t, c, { headerMediaId: 'preview' }) }));
+    result.missing = built.filter(({ b }) => b.missing.length || b.needsMedia).length;
+    result.samples = built.slice(0, 3).map(({ c, b }) => ({ name: c.name, text: b.text }));
+  }
+  return result;
 }
 
 /** Freezes the audience and starts sending on the next scheduler tick. */
