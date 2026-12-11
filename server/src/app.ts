@@ -10,6 +10,7 @@ import { registerCallRoutes } from './calls.ts';
 import { registerConnectorRoutes } from './connectors.ts';
 import { registerPushRoutes, startPush } from './push.ts';
 import { registerRoutes } from './routes.ts';
+import { registerWebhookRoutes } from './webhooks.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -37,6 +38,7 @@ export async function createApp(opts: { logger?: boolean } = {}) {
   });
 
   registerRoutes(app);
+  registerWebhookRoutes(app);
   registerCallRoutes(app);
   registerConnectorRoutes(app);
   registerPushRoutes(app);

@@ -336,15 +336,17 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
 }
 
 /** Applies a delivery receipt. Receipts can arrive out of order, so status only ever moves forward. */
-export function applyStatus(externalId: string, status: string, error?: string) {
+/** Returns false when the message isn't known yet, so the caller can try again. */
+export function applyStatus(externalId: string, status: string, error?: string): boolean {
   const m = get<{ id: number; conversation_id: number; status: string }>('SELECT id, conversation_id, status FROM messages WHERE external_id = ?', externalId);
-  if (!m) return;
+  if (!m) return false;
   if (status === 'failed') {
     run("UPDATE messages SET status = 'failed', error = ? WHERE id = ?", error ?? 'Delivery failed', m.id);
   } else {
-    if ((STATUS_RANK[status] ?? -1) <= (STATUS_RANK[m.status] ?? 99)) return;
+    if ((STATUS_RANK[status] ?? -1) <= (STATUS_RANK[m.status] ?? 99)) return true;
     run('UPDATE messages SET status = ? WHERE id = ?', status, m.id);
   }
   publish({ type: 'message', conversationId: m.conversation_id, id: m.id });
   emitWebhook('message.status', { messageId: m.id, status });
+  return true;
 }

@@ -3,6 +3,7 @@ import { aiMode } from './ai.ts';
 import { config } from './config.ts';
 import { openDb } from './db.ts';
 import { startScheduler } from './scheduler.ts';
+import { drainWebhooks, recoverWebhooks } from './webhooks.ts';
 import { encryptStoredSecrets } from './secrets.ts';
 import { seedDemo } from './seed.ts';
 
@@ -10,9 +11,11 @@ openDb(config.dbPath);
 encryptStoredSecrets();
 if (config.demo) seedDemo();
 
+recoverWebhooks();
 const app = await createApp();
 await app.listen({ port: config.port, host: config.host });
 startScheduler();
+void drainWebhooks();
 
 console.log(`
   ✓✓✓ Triple Tick is running at http://localhost:${config.port}

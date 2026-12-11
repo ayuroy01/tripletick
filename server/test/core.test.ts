@@ -10,6 +10,7 @@ import { get, all, insert, openDb, run, setSetting } from '../src/db.ts';
 import { applyStatus, receiveInbound, send, SESSION_WINDOW_MS } from '../src/messaging.ts';
 import { maskCards, maskPhone } from '../src/routes.ts';
 import { parseCsv, toCsv } from '../src/analytics.ts';
+import { drainWebhooks } from '../src/webhooks.ts';
 import { detectMood, searchKnowledge } from '../src/ai.ts';
 import { tick } from '../src/scheduler.ts';
 import { seedDemo } from '../src/seed.ts';
@@ -315,6 +316,7 @@ describe('WhatsApp Cloud adapter', () => {
     const sig = `sha256=${createHmac('sha256', SECRET).update(body).digest('hex')}`;
     const ok = await app.inject({ method: 'POST', url: '/webhooks/whatsapp', payload: body, headers: { ...headers, 'x-hub-signature-256': sig } });
     assert.equal(ok.statusCode, 200);
+    await drainWebhooks();
     assert.equal(get<any>("SELECT COUNT(*) n FROM messages WHERE direction = 'in'").n, 2);
     assert.equal(get<any>('SELECT channel_id c FROM conversations').c, wa);
     assert.equal(JSON.parse(get<any>('SELECT fields f FROM contacts').f).ad_source, 'ad');

@@ -105,6 +105,7 @@ export interface ParsedInbound {
 }
 export interface ParsedCall { phoneNumberId: string; externalId: string; event: string; direction: string; from: string; to: string; name: string; sdp?: string; status?: string }
 export interface ParsedCallStatus { externalId: string; status: string }
+export interface ParsedTemplate { externalId: string; status: string }
 export interface ParsedStatus { externalId: string; status: string; error?: string }
 
 /** Flattens a Cloud API webhook into inbound messages and delivery statuses. */
@@ -113,9 +114,14 @@ export function parseWebhook(payload: any) {
   const statuses: ParsedStatus[] = [];
   const calls: ParsedCall[] = [];
   const callStatuses: ParsedCallStatus[] = [];
+  const templates: ParsedTemplate[] = [];
   for (const entry of payload?.entry ?? []) {
     for (const change of entry?.changes ?? []) {
       const v = change?.value;
+      if (change?.field === 'message_template_status_update' && v?.message_template_id != null) {
+        templates.push({ externalId: String(v.message_template_id), status: String(v.event ?? '').toUpperCase() });
+        continue;
+      }
       const phoneNumberId = String(v?.metadata?.phone_number_id ?? '');
       const names = new Map<string, string>((v?.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name ?? '']));
       for (const m of v?.messages ?? []) {
@@ -142,7 +148,7 @@ export function parseWebhook(payload: any) {
       }
     }
   }
-  return { messages, statuses, calls, callStatuses };
+  return { messages, statuses, calls, callStatuses, templates };
 }
 
 function parseFormReply(json: unknown): Record<string, unknown> {

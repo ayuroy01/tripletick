@@ -5,6 +5,7 @@ import { wakeSleepingBots } from './bots.ts';
 import { all, run } from './db.ts';
 import { publish, emitWebhook } from './events.ts';
 import { addSystemNote } from './messaging.ts';
+import { drainWebhooks, pruneWebhooks } from './webhooks.ts';
 
 export async function tick(now = Date.now()) {
   for (const r of all<any>('SELECT * FROM reminders WHERE done = 0 AND due_at <= ?', now)) {
@@ -24,6 +25,8 @@ export async function tick(now = Date.now()) {
     emitWebhook('sla.breached', { conversationId: c.id });
     publish({ type: 'conversation', id: c.id });
   }
+  void drainWebhooks();
+  pruneWebhooks(now);
   await expireRinging(now);
   await wakeSleepingBots();
   await tickConnectors(now);

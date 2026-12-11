@@ -107,6 +107,11 @@ export const MIGRATIONS: string[] = [
    ALTER TABLE api_keys ADD COLUMN expires_at INTEGER;
    ALTER TABLE api_keys ADD COLUMN created_by INTEGER REFERENCES users(id);
    ALTER TABLE audit_log ADD COLUMN api_key_id INTEGER;`,
+  // Inbound webhook messages are saved first and processed after Meta gets its reply.
+  `CREATE TABLE webhook_events (
+     id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE, sender TEXT NOT NULL, data TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, error TEXT, created_at INTEGER NOT NULL);
+   CREATE INDEX idx_webhook_events_due ON webhook_events(state, next_at);`,
 ];
 
 let db: DatabaseSync | undefined;

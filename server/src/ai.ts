@@ -8,7 +8,7 @@ import { all, getSettings } from './db.ts';
  */
 let client: Anthropic | null | undefined;
 function claude(): Anthropic | null {
-  if (client === undefined) client = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null;
+  if (client === undefined) client = process.env.ANTHROPIC_API_KEY ? new Anthropic({ timeout: 30_000, maxRetries: 1 }) : null;
   return client;
 }
 export const aiMode = () => (claude() ? 'claude' : 'offline');
