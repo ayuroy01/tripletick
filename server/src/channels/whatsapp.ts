@@ -8,14 +8,34 @@ export interface WhatsAppConfig { phoneNumberId: string; wabaId: string; accessT
 
 const graph = (path: string) => `https://graph.facebook.com/${config.graphVersion}/${path}`;
 
+/** What went wrong calling Meta, in the terms a caller needs to decide whether to try again. */
+export class WhatsAppError extends Error {
+  code?: number;
+  status?: number;
+  /** Seconds Meta asked us to wait, from the Retry-After header. */
+  retryAfter?: number;
+  /** The request never got an answer (timeout, dropped connection), so we can't know if it was delivered. */
+  network = false;
+}
+
 async function call(cfg: WhatsAppConfig, path: string, init: RequestInit = {}) {
-  const res = await fetch(graph(path), {
-    ...init,
-    headers: { authorization: `Bearer ${cfg.accessToken}`, ...init.headers },
-    signal: AbortSignal.timeout(20000),
-  });
+  let res: Response;
+  try {
+    res = await fetch(graph(path), {
+      ...init,
+      headers: { authorization: `Bearer ${cfg.accessToken}`, ...init.headers },
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch (e) {
+    throw Object.assign(new WhatsAppError((e as Error).message || 'Could not reach WhatsApp'), { network: true });
+  }
   const json: any = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(json?.error?.message ?? `WhatsApp API returned ${res.status}`), { code: json?.error?.code });
+  if (!res.ok) {
+    const retryAfter = Number(res.headers.get('retry-after'));
+    throw Object.assign(new WhatsAppError(json?.error?.message ?? `WhatsApp API returned ${res.status}`), {
+      code: json?.error?.code, status: res.status, ...(retryAfter > 0 ? { retryAfter } : {}),
+    });
+  }
   return json;
 }
 

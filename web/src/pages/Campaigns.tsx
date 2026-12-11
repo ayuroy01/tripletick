@@ -31,6 +31,8 @@ function Funnel({ s }: { s: Record<string, number> }) {
       {rows.map(([label, n, hot]) => (
         <div key={label}><span>{label}</span><span className="bar"><i className={hot ? 'hot' : ''} style={{ width: `${(n / top) * 100}%` }} /></span><span>{n} ({Math.round((n / top) * 100)}%)</span></div>
       ))}
+      {s.unknown > 0 && <p className="muted small">Couldn't confirm: {s.unknown}. We lost contact while sending, so these were not sent again.</p>}
+      {s.pending > 0 && s.sent > 0 && <p className="muted small">Waiting to send: {s.pending}</p>}
     </div>
   );
 }
@@ -44,6 +46,8 @@ function Broadcasts() {
   const { data: segments } = useData<any[]>(() => api.get('/segments'));
   const { data: channels } = useData<any[]>(() => api.get('/channels'));
   const approved = templates?.filter((t) => t.status === 'APPROVED') ?? [];
+  const [segment, setSegment] = useState('');
+  const { data: preview } = useData<any>(() => (creating ? api.post('/broadcasts/preview', { segmentId: segment || undefined }) : Promise.resolve(null)), [creating, segment]);
 
   const create = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -78,7 +82,9 @@ function Broadcasts() {
           <div className="page-head">
             <div><h3>{b.name}</h3><p className="muted small">{b.template_name} · {b.segment_name ?? 'All contacts'} · <b>{b.status}</b>{b.scheduled_at && b.status === 'scheduled' ? ` for ${new Date(b.scheduled_at).toLocaleString()}` : ''}</p></div>
             <div className="row">
-              {['scheduled', 'sending'].includes(b.status) && <button className="btn small" onClick={() => api.post(`/broadcasts/${b.id}/cancel`).then(refresh)}>Cancel</button>}
+              {b.status === 'sending' && <button className="btn small" onClick={() => api.post(`/broadcasts/${b.id}/pause`).then(refresh, (e) => toast(e.message, 'error'))}>⏸ Pause</button>}
+              {b.status === 'paused' && <button className="btn small primary" onClick={() => api.post(`/broadcasts/${b.id}/resume`).then(refresh, (e) => toast(e.message, 'error'))}>▶ Resume</button>}
+              {['scheduled', 'sending', 'paused'].includes(b.status) && <button className="btn small" onClick={() => api.post(`/broadcasts/${b.id}/cancel`).then(refresh)}>Cancel</button>}
               {b.status === 'done' && <button className="btn small" onClick={() => setRetargeting(b)}>🎯 Retarget</button>}
             </div>
           </div>
@@ -92,9 +98,14 @@ function Broadcasts() {
             <label>Name<input name="name" required /></label>
             <label>Template (approved only)<select name="templateId" required>{approved.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
             <label>Send from<select name="channelId" required>{channels?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-            <label>Audience<select name="segmentId"><option value="">All contacts</option>{segments?.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.size})</option>)}</select></label>
+            <label>Audience<select name="segmentId" value={segment} onChange={(e) => setSegment(e.target.value)}><option value="">All contacts</option>{segments?.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.size})</option>)}</select></label>
             <label>Schedule (leave empty to send now)<input type="datetime-local" name="when" /></label>
-            <p className="muted small">People without consent, or who got a broadcast recently, are skipped automatically.</p>
+            <p className="muted small" aria-live="polite" data-testid="broadcast-preview">
+              {preview
+                ? <><b>{preview.willSend}</b> {preview.willSend === 1 ? 'person' : 'people'} will get this{Object.keys(preview.skipped).length > 0 && <>, {Object.values<number>(preview.skipped).reduce((a, n) => a + n, 0)} skipped ({Object.entries<number>(preview.skipped).map(([k, n]) => `${REASONS[k] ?? k}: ${n}`).join(', ')})</>}.</>
+                : 'Counting who would get this…'}
+              {' '}People without consent, or who got a broadcast recently, are skipped automatically.
+            </p>
             <button className="btn primary">Create broadcast</button>
           </form>
         </Modal>

@@ -3,6 +3,7 @@ import { aiMode } from './ai.ts';
 import { config } from './config.ts';
 import { openDb } from './db.ts';
 import { startScheduler } from './scheduler.ts';
+import { recoverBroadcasts } from './broadcasts.ts';
 import { drainWebhooks, recoverWebhooks } from './webhooks.ts';
 import { encryptStoredSecrets } from './secrets.ts';
 import { seedDemo } from './seed.ts';
@@ -12,6 +13,7 @@ encryptStoredSecrets();
 if (config.demo) seedDemo();
 
 recoverWebhooks();
+recoverBroadcasts();
 const app = await createApp();
 await app.listen({ port: config.port, host: config.host });
 startScheduler();

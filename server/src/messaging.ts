@@ -359,6 +359,16 @@ export function renderTemplate(t: { body: string; variables: string }, contact: 
   return { params, text: t.body.replace(/\{\{(\d+)\}\}/g, (_, n) => params[Number(n) - 1] ?? '') };
 }
 
+/**
+ * A short, stable label for why a send failed: Meta's error code, `network` when we never got an answer,
+ * `http_<status>` otherwise. A wait Meta asked for is appended as `;retry=<seconds>`.
+ */
+function errorCode(e: unknown): string | null {
+  const x = e as { code?: unknown; status?: number; network?: boolean; retryAfter?: number };
+  const base = x.network ? 'network' : x.status && x.status >= 500 ? `http_${x.status}` : x.code != null ? String(x.code) : x.status ? `http_${x.status}` : null;
+  return base && x.retryAfter ? `${base};retry=${x.retryAfter}` : base;
+}
+
 /** Every outbound message goes through here, so the policy rules can't be bypassed. */
 export async function send(conversationId: number, draft: Draft, opts: SendOpts = {}): Promise<number> {
   const c = get<any>(
@@ -442,7 +452,7 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
     const { externalId } = await adapterFor(channel.type).send(channel, outbound);
     run("UPDATE messages SET status = 'sent', external_id = ? WHERE id = ?", externalId, id);
   } catch (e) {
-    run("UPDATE messages SET status = 'failed', error = ? WHERE id = ?", (e as Error).message, id);
+    run("UPDATE messages SET status = 'failed', error = ?, error_code = ? WHERE id = ?", (e as Error).message, errorCode(e), id);
     publish({ type: 'message', conversationId, id });
     return id;
   }

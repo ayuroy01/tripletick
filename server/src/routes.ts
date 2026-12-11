@@ -9,7 +9,7 @@ import {
   API_SCOPES, canSeeConversation, createApiKey, createSession, destroySession, hashPassword, publicUser, teamIds,
   verifyPassword, visibilityClause, type Scope, type User,
 } from './auth.ts';
-import { broadcastStats, launch, retarget, segmentContacts, type Rule } from './broadcasts.ts';
+import { broadcastStatsAll, launch, previewAudience, retarget, segmentContacts, type Rule } from './broadcasts.ts';
 import { channelConfig, getChannel, publicChannel, type Channel } from './channels/index.ts';
 import { fetchTemplates, submitTemplate, type WhatsAppConfig } from './channels/whatsapp.ts';
 import { config } from './config.ts';
@@ -543,9 +543,14 @@ export function registerRoutes(app: FastifyInstance) {
   });
 
   // --- Broadcasts ---
-  app.get('/api/broadcasts', { preHandler: leads }, () =>
-    all('SELECT b.*, t.name template_name, s.name segment_name FROM broadcasts b JOIN templates t ON t.id = b.template_id LEFT JOIN segments s ON s.id = b.segment_id ORDER BY b.id DESC')
-      .map((b: any) => ({ ...b, stats: broadcastStats(b.id) })));
+  app.get('/api/broadcasts', { preHandler: leads }, () => {
+    const stats = broadcastStatsAll();
+    return all('SELECT b.*, t.name template_name, s.name segment_name FROM broadcasts b JOIN templates t ON t.id = b.template_id LEFT JOIN segments s ON s.id = b.segment_id ORDER BY b.id DESC')
+      .map((b: any) => ({ ...b, stats: stats.get(b.id) ?? { total: 0, skipped: 0, pending: 0, unknown: 0, failed: 0, sent: 0, delivered: 0, read: 0, acted: 0 } }));
+  });
+
+  // Who a broadcast would reach, before anyone commits to it. Uses the same rules as launch.
+  app.post('/api/broadcasts/preview', { preHandler: leads }, (req) => previewAudience((req.body as any)?.segmentId ? Number((req.body as any).segmentId) : null));
 
   app.post('/api/broadcasts', { preHandler: leads }, (req) => {
     const b = req.body as any;
@@ -562,11 +567,23 @@ export function registerRoutes(app: FastifyInstance) {
 
   app.post('/api/broadcasts/:id/cancel', { preHandler: leads }, (req) => {
     const id = Number((req.params as any).id);
-    run("UPDATE broadcasts SET status = 'cancelled' WHERE id = ? AND status IN ('scheduled', 'sending')", id);
+    run("UPDATE broadcasts SET status = 'cancelled' WHERE id = ? AND status IN ('scheduled', 'sending', 'paused')", id);
     run("UPDATE broadcast_recipients SET state = 'skipped', reason = 'cancelled' WHERE broadcast_id = ? AND state = 'pending'", id);
     publish({ type: 'broadcast', id });
     return { ok: true };
   });
+
+  const BROADCAST_STATUS = [['pause', 'sending', 'paused'], ['resume', 'paused', 'sending']] as const;
+  for (const [action, from, to] of BROADCAST_STATUS) {
+    app.post(`/api/broadcasts/:id/${action}`, { preHandler: leads }, (req) => {
+      const id = Number((req.params as any).id);
+      if (!get('SELECT 1 FROM broadcasts WHERE id = ?', id)) fail(404, 'Broadcast not found');
+      if (!run('UPDATE broadcasts SET status = ? WHERE id = ? AND status = ?', to, id, from).changes) fail(409, `Only a ${from} broadcast can be ${action}d`);
+      audit(req.user, `broadcasts.${action}`, String(id));
+      publish({ type: 'broadcast', id });
+      return { ok: true };
+    });
+  }
 
   app.post('/api/broadcasts/:id/retarget', { preHandler: leads }, (req) => {
     const { audience, templateId } = req.body as any;

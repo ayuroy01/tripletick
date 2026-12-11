@@ -118,6 +118,11 @@ export const MIGRATIONS: string[] = [
   // Who may fetch a file: its uploader, or anyone who can see a chat it appears in.
   `CREATE TABLE media (file TEXT PRIMARY KEY, mime TEXT, name TEXT, size INTEGER, user_id INTEGER, created_at INTEGER NOT NULL);
    CREATE INDEX idx_msg_media ON messages(json_extract(payload, '$.mediaFile'));`,
+  // Broadcasts send at most once: a recipient is claimed before the send, and retries wait for next_at.
+  `ALTER TABLE broadcast_recipients ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE broadcast_recipients ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE broadcasts ADD COLUMN hold_until INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE messages ADD COLUMN error_code TEXT;`,
 ];
 
 let db: DatabaseSync | undefined;

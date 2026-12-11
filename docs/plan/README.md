@@ -10,7 +10,7 @@ To start: open a fresh session with `claude --model sonnet` and say **"Do the ne
 | 01 | [Reliable webhook intake](01-webhook-intake.md) | Sonnet | M | done (draft PR) |
 | 02 | [Customers with WhatsApp usernames](02-usernames.md) | Sonnet | L | done (draft PR) |
 | 03 | [Voice notes, video, reactions and replies](03-message-types.md) | Sonnet | L | done (draft PR) |
-| 04 | [Broadcasts that never double-send](04-broadcasts.md) | Sonnet | M | todo |
+| 04 | [Broadcasts that never double-send](04-broadcasts.md) | Sonnet | M | done (draft PR) |
 | 05 | [Bots and people not talking over each other](05-bot-handoff.md) | Sonnet | S | todo |
 | 06 | [Hidden fields that stay hidden](06-privacy.md) | Sonnet | S | todo |
 | 07 | [Safe to deploy](07-deploy-safety.md) | Sonnet | M | todo |
