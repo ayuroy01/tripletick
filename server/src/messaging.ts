@@ -8,6 +8,8 @@ import { detectMood } from './ai.ts';
 import { awardReply } from './gamification.ts';
 
 export const SESSION_WINDOW_MS = 24 * 3600e3;
+/** How long bots and the AI stay quiet after a person writes in a chat. */
+export const HUMAN_HOLD_MS = 12 * 3600e3;
 export const STATUS_RANK: Record<string, number> = { queued: 0, sent: 1, delivered: 2, read: 3, acted: 4 };
 
 export class SendBlocked extends Error {
@@ -202,7 +204,7 @@ export function pickAgent(): number | null {
 
 /** A human stepping in ends any bot flow, so the two never answer over each other. */
 function stopBots(conversationId: number) {
-  run("UPDATE bot_runs SET status = 'handoff', ended_at = ?, wake_at = NULL WHERE conversation_id = ? AND status IN ('waiting', 'sleeping')", Date.now(), conversationId);
+  run("UPDATE bot_runs SET status = 'handoff', ended_at = ?, wake_at = NULL WHERE conversation_id = ? AND status IN ('waiting', 'sleeping', 'running')", Date.now(), conversationId);
 }
 
 export function assign(conversationId: number, userId: number | null, actor: Parameters<typeof audit>[0] = null) {
@@ -460,12 +462,17 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
   // Bots and AI count as a first response: a chat they fully handled hasn't breached anything.
   const firstReply = ['agent', 'bot', 'ai', 'api'].includes(via) && !c.first_response_at && c.first_inbound_at;
   if (via === 'agent') stopBots(conversationId);
+  // A person wrote (an agent, or a script using their API key): hold the bots for a while. Messages with no person behind them, such as order updates, don't count.
+  if (opts.userId) run('UPDATE conversations SET human_until = ? WHERE id = ?', now + HUMAN_HOLD_MS, conversationId);
   run(
     `UPDATE conversations SET last_outbound_at = ?, last_message_at = ?, last_preview = ?, unread = CASE WHEN ? THEN 0 ELSE unread END,
        first_response_at = CASE WHEN ? THEN ? ELSE first_response_at END, sla_due_at = CASE WHEN ? THEN NULL ELSE sla_due_at END WHERE id = ?`,
     now, now, preview(kind, body, payload), via === 'agent' ? 1 : 0, firstReply ? 1 : 0, now, firstReply ? 1 : 0, conversationId,
   );
-  if (via === 'agent' && opts.userId) awardReply(opts.userId, firstReply ? now - c.first_inbound_at : null);
+  if (via === 'agent' && opts.userId) {
+    awardReply(opts.userId, firstReply ? now - c.first_inbound_at : null);
+    if (!c.assignee_id) assign(conversationId, opts.userId, { id: opts.userId }); // replying to an unassigned chat takes it
+  }
   publish({ type: 'message', conversationId, id });
   publish({ type: 'conversation', id: conversationId });
   emitWebhook('message.sent', { conversationId, messageId: id, to, body, via });

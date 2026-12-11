@@ -145,6 +145,12 @@ function Thread({ id }: { id: number }) {
               </>}
           </div>
         </header>
+        {c.human_until > Date.now() && c.status !== 'resolved' && (
+          <div className="bot-paused" role="status">
+            <span>🤝 Bot paused, you're handling this</span>
+            <button className="btn small" onClick={() => api.post(`/conversations/${id}/release`).then(refresh, (e) => toast(e.message, 'error'))}>Let the bot take over</button>
+          </div>
+        )}
         <div className="messages" ref={scroller} role="log" aria-live="polite">
           {messages.map((m: any) => <Bubble key={m.id} m={m} canReact={c.window_open} onReply={setReplyTo} onReact={react} />)}
         </div>
