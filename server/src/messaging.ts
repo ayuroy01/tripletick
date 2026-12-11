@@ -6,6 +6,7 @@ import { audit, get, getSettings, insert, parse, run, all, tx } from './db.ts';
 import { emitWebhook, publish } from './events.ts';
 import { detectMood } from './ai.ts';
 import { awardReply } from './gamification.ts';
+import { ALERT_CODES, plainError } from './meta-errors.ts';
 import { buildTemplateComponents, cacheMediaId, cachedMediaId, mediaHeaderFormat, missingMessage } from './templates.ts';
 
 export const SESSION_WINDOW_MS = 24 * 3600e3;
@@ -456,8 +457,13 @@ export async function send(conversationId: number, draft: Draft, opts: SendOpts 
   try {
     const { externalId } = await adapterFor(channel.type).send(channel, outbound);
     run("UPDATE messages SET status = 'sent', external_id = ? WHERE id = ?", externalId, id);
+    if (channel.alert) run('UPDATE channels SET alert = NULL WHERE id = ?', channel.id);
   } catch (e) {
-    run("UPDATE messages SET status = 'failed', error = ?, error_code = ? WHERE id = ?", (e as Error).message, errorCode(e), id);
+    const code = (e as { code?: unknown; network?: boolean }).network ? 'network' : (e as { code?: unknown }).code;
+    const words = plainError(code, (e as Error).message);
+    run("UPDATE messages SET status = 'failed', error = ?, error_code = ? WHERE id = ?", words, errorCode(e), id);
+    // A problem with the whole number, not this one message: tell the admins until a send gets through again.
+    if (code != null && ALERT_CODES.has(String(code))) run('UPDATE channels SET alert = ? WHERE id = ?', words, channel.id);
     publish({ type: 'message', conversationId, id });
     return id;
   }

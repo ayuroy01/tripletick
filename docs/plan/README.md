@@ -16,7 +16,7 @@ To start: open a fresh session with `claude --model sonnet` and say **"Do the ne
 | 07 | [Safe to deploy](07-deploy-safety.md) | Sonnet | M | done (draft PR) |
 | | **Stage 2: go live on one real number** | | | |
 | 08 | [Full template support](08-templates.md) | Sonnet | M | done (draft PR) |
-| 09 | [Connection wizard and health page](09-connection-health.md) | Sonnet | M | todo |
+| 09 | [Connection wizard and health page](09-connection-health.md) | Sonnet | M | done (draft PR) |
 | 10 | [Live test on a real number](10-live-test.md) | Owner + Sonnet | M | todo |
 | | **Stage 3: match DoubleTick** | | | |
 | 11 | [Teamwork in the inbox](11-teamwork.md) | Sonnet | L | todo |

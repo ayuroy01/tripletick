@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../lib/api';
 import { Modal, PageHead, useApp, useData } from '../lib/ui';
+import { ChannelSetup } from './ChannelSetup';
 
 export function Settings() {
   const { me, signOut } = useApp();
@@ -68,18 +69,7 @@ function Workspace() {
 function Channels() {
   const { toast } = useApp();
   const { data, refresh } = useData<any[]>(() => api.get('/channels'));
-  const [adding, setAdding] = useState(false);
-  const add = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const { name, phone, ...config } = Object.fromEntries(new FormData(e.currentTarget));
-    try {
-      await api.post('/channels', { type: 'whatsapp_cloud', name, phone, config });
-      setAdding(false);
-      refresh();
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    }
-  };
+  const [adding, setAdding] = useState<boolean | number>(false);
   return (
     <>
       <div className="row">
@@ -91,9 +81,10 @@ function Channels() {
           <thead><tr><th>Name</th><th>Type</th><th>Phone</th><th>Status</th><th /></tr></thead>
           <tbody>{data?.map((c) => (
             <tr key={c.id}>
-              <td>{c.name}</td><td>{c.type === 'simulator' ? 'Simulator' : 'WhatsApp Cloud API'}</td><td>{c.phone}</td><td>{c.enabled ? 'On' : 'Off'}</td>
+              <td>{c.name}</td><td>{c.type === 'simulator' ? 'Simulator' : 'WhatsApp Cloud API'}</td><td>{c.phone}</td><td>{c.enabled ? 'On' : 'Off'}{c.alert && <span className="error small"> · needs attention</span>}</td>
               <td className="row">
                 <button className="btn small" onClick={() => api.patch(`/channels/${c.id}`, { enabled: c.enabled ? 0 : 1 }).then(refresh)}>{c.enabled ? 'Disable' : 'Enable'}</button>
+                {c.type === 'whatsapp_cloud' && <button className="btn small" onClick={() => setAdding(c.id)}>Health</button>}
                 {c.type === 'whatsapp_cloud' && <button className="btn small" onClick={() => api.post(`/channels/${c.id}/sync-templates`).then((r) => toast(`Synced ${r.synced} templates`)).catch((e) => toast(e.message, 'error'))}>Sync templates</button>}
               </td>
             </tr>
@@ -102,18 +93,7 @@ function Channels() {
       </div>
       {adding && (
         <Modal title="Connect a WhatsApp number" onClose={() => setAdding(false)}>
-          <form className="form" onSubmit={add}>
-            <p className="muted small">From your Meta developer app. Point its webhook at <code>{location.origin}/webhooks/whatsapp</code>. Meta bills conversations directly.</p>
-            <label>Name<input name="name" required /></label>
-            <label>Display phone<input name="phone" required /></label>
-            <label>Phone number ID<input name="phoneNumberId" required /></label>
-            <label>WhatsApp Business Account ID<input name="wabaId" required /></label>
-            <label>Meta app ID (only to submit templates with an image, video or document header)<input name="appId" /></label>
-            <label>Access token<input name="accessToken" type="password" required autoComplete="off" /></label>
-            <label>App secret<input name="appSecret" type="password" required autoComplete="off" /></label>
-            <label>Webhook verify token (make one up)<input name="verifyToken" required autoComplete="off" /></label>
-            <button className="btn primary">Connect</button>
-          </form>
+          <ChannelSetup channelId={typeof adding === 'number' ? adding : undefined} onClose={() => setAdding(false)} onChanged={refresh} />
         </Modal>
       )}
     </>

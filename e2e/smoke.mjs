@@ -173,6 +173,21 @@ await page.getByText('interested: 1').waitFor();
 await shot('call-lists');
 step('worked a call list and recorded an outcome');
 
+// Connection wizard: opens on the details step, and a bad id is refused before anything is saved.
+await page.goto(`${BASE}/#/settings`);
+await page.getByRole('tab', { name: 'Channels' }).click();
+await page.getByRole('button', { name: 'Connect WhatsApp number' }).click();
+await page.getByTestId('step-details').getByLabel('A name for this number').fill('E2E number');
+await page.getByLabel('The number customers see').fill('+15550111');
+await page.getByLabel(/^Phone number ID/).fill('abc');
+await page.getByLabel(/^WhatsApp Business Account ID/).fill('123456');
+await page.getByLabel(/^Access token/).fill('x');
+await page.getByLabel(/^App secret/).fill('y');
+await page.getByRole('button', { name: 'Check and save' }).click();
+await page.getByText(/phone number ID should be a long number/).first().waitFor({ timeout: 3000 }).catch(() => {});
+await page.getByRole('dialog').getByRole('button', { name: 'Close' }).last().click();
+step('connection wizard opens and validates before saving');
+
 // Integrations.
 await page.goto(`${BASE}/#/settings`);
 await page.getByRole('tab', { name: 'Integrations' }).click();

@@ -134,6 +134,9 @@ export const MIGRATIONS: string[] = [
    ALTER TABLE templates ADD COLUMN header_media TEXT;
    ALTER TABLE templates ADD COLUMN quality TEXT;
    CREATE TABLE media_cache (file TEXT NOT NULL, channel_id INTEGER NOT NULL, external_id TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(file, channel_id));`,
+  // Connection health: when Meta last got through, and a red banner for problems with the whole number.
+  `ALTER TABLE channels ADD COLUMN last_webhook_at INTEGER;
+   ALTER TABLE channels ADD COLUMN alert TEXT;`,
 ];
 
 let db: DatabaseSync | undefined;
