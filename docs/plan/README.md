@@ -12,7 +12,7 @@ To start: open a fresh session with `claude --model sonnet` and say **"Do the ne
 | 03 | [Voice notes, video, reactions and replies](03-message-types.md) | Sonnet | L | done (draft PR) |
 | 04 | [Broadcasts that never double-send](04-broadcasts.md) | Sonnet | M | done (draft PR) |
 | 05 | [Bots and people not talking over each other](05-bot-handoff.md) | Sonnet | S | done (draft PR) |
-| 06 | [Hidden fields that stay hidden](06-privacy.md) | Sonnet | S | todo |
+| 06 | [Hidden fields that stay hidden](06-privacy.md) | Sonnet | S | done (draft PR) |
 | 07 | [Safe to deploy](07-deploy-safety.md) | Sonnet | M | todo |
 | | **Stage 2: go live on one real number** | | | |
 | 08 | [Full template support](08-templates.md) | Sonnet | M | todo |

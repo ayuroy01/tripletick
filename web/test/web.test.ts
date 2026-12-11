@@ -48,3 +48,13 @@ describe('themes', () => {
     assert.equal(decodeTheme('%%%'), null);
   });
 });
+
+describe('sensitive field warning', () => {
+  it('finds hidden fields used as placeholders, ignoring case, spacing and visible fields', async () => {
+    const { sensitiveUsed } = await import('../src/lib/sensitive.ts');
+    assert.deepEqual(sensitiveUsed(['Hi {{first_name}}, we have {{ Address }}'], ['address', 'dob']), ['address']);
+    assert.deepEqual(sensitiveUsed(['Hi {{1}}'], ['address'], 'first_name, DOB'), []);
+    assert.deepEqual(sensitiveUsed(['Hi {{1}}'], ['address', 'dob'], 'first_name, DOB'), ['dob']);
+    assert.deepEqual(sensitiveUsed(['{{address}}'], []), []);
+  });
+});

@@ -2,7 +2,7 @@ import { addEdge, Background, Controls, Handle, Position, ReactFlow, useEdgesSta
 import '@xyflow/react/dist/style.css';
 import { createContext, useContext, useMemo, useState } from 'react';
 import { api } from '../lib/api';
-import { Empty, PageHead, useApp, useData } from '../lib/ui';
+import { Empty, PageHead, SensitiveWarning, useApp, useData } from '../lib/ui';
 
 const TYPES: Record<string, { icon: string; label: string; data: object }> = {
   message: { icon: '💬', label: 'Message', data: { text: 'Hello {{first_name}}!' } },
@@ -148,6 +148,7 @@ function Builder({ bot, onSaved }: { bot: any; onSaved: () => void }) {
           {trigger.type === 'keyword' && <label>Keywords<input value={(trigger.keywords ?? []).join(', ')} onChange={(e) => setTrigger({ ...trigger, keywords: e.target.value.split(',').map((s) => s.trim()) })} /></label>}
           <h3>{selected ? 'Selected step' : 'Select a step to edit it'}</h3>
           {selected && d.text !== undefined && <label>Text<textarea rows={3} value={d.text} onChange={(e) => edit({ text: e.target.value })} /></label>}
+          {selected && <SensitiveWarning texts={[d.text, selected.type === 'set_field' ? d.value : undefined]} />}
           {selected?.type === 'buttons' && <label>Options (max 3, comma separated)<input value={(d.options ?? []).join(',')} onChange={(e) => edit({ options: e.target.value.split(',') })} /></label>}
           {selected?.type === 'question' && <label>Save answer to field<input value={d.saveTo} onChange={(e) => edit({ saveTo: e.target.value })} /></label>}
           {selected?.type === 'form' && <label>Form<select value={d.formId} onChange={(e) => edit({ formId: e.target.value })}><option value="">Pick a form</option>{forms?.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>}

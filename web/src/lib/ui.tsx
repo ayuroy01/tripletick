@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { onLive } from './api';
+import { api, onLive } from './api';
+import { sensitiveUsed } from './sensitive';
 import type { Prefs } from './themes';
 
 export interface Me { id: number; name: string; email: string; role: 'admin' | 'manager' | 'agent'; xp: number; streak: number; workspace: string; funMode: boolean; aiMode: string; prefs: Partial<Prefs> }
@@ -122,4 +123,12 @@ export function Rich({ text }: { text: string }) {
   }
   out.push(text.slice(last));
   return <>{out}</>;
+}
+
+/** Warns when text would copy a field that agents aren't allowed to see into a chat. Only team leads can read the setting, which is who edits bots and templates. */
+export function SensitiveWarning({ texts, variables }: { texts: (string | undefined)[]; variables?: string }) {
+  const { data } = useData<any>(() => api.get('/settings'));
+  const used = sensitiveUsed(texts, data?.sensitive_fields ?? [], variables);
+  if (!used.length) return null;
+  return <p className="warn small" role="alert">⚠️ {used.join(', ')} {used.length === 1 ? 'is a hidden field' : 'are hidden fields'}. Agents can't see {used.length === 1 ? 'it' : 'them'}, but this will put {used.length === 1 ? 'it' : 'them'} in the chat.</p>;
 }
